@@ -68,6 +68,13 @@ Admins only: `/system` `/digest` (preview) `/camcheck` `/chatid` `/give` (add or
 
 The bot answers only in chats listed in `CHATS` and in private messages from `ADMINS`. Errors from external APIs go to admins once, plus a "working again" message on recovery.
 
+## Local testing
+
+Changes are tried locally with a separate test bot and a test group before they go to `main`:
+the local `.env` holds the test bot's `BOT_TOKEN`, the test group in `CHATS` and its own `DATABASE_URL`
+(production values stay on the server). To find the group id, add the bot to it, write a message and run
+`python -m bot.tools.find_chats` while the bot is stopped.
+
 ## Deployment
 
 On push to `main`, GitHub Actions runs ruff and pytest, builds the image into GHCR and runs `docker compose pull && up -d` on the server over SSH. Migrations run on startup.
