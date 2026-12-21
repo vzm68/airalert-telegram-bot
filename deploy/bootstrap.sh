@@ -5,6 +5,10 @@
 # installs Docker, adds 1 GB of swap and a firewall that only allows SSH.
 set -euo pipefail
 
+# a fresh droplet runs cloud-init / unattended upgrades first and holds the apt lock
+cloud-init status --wait >/dev/null 2>&1 || true
+while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do sleep 5; done
+
 if ! command -v docker >/dev/null; then
   curl -fsSL https://get.docker.com | sh
 fi
