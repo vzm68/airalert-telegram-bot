@@ -1,0 +1,103 @@
+"""Reputation from emoji reactions on members' messages."""
+
+from __future__ import annotations
+
+import html
+import logging
+import time as monotime
+from datetime import UTC, datetime, time
+
+from aiogram import Bot, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import MessageReactionUpdated, ReactionTypeEmoji
+
+from bot.config import ReputationConfig
+from bot.context import AppContext
+from bot.db.models import User
+from bot.services import community
+from bot.services.titles import is_restricted, reputation_of, title_for
+
+log = logging.getLogger(__name__)
+router = Router(name="reactions")
+
+
+def _norm(emoji: str) -> str:
+    return emoji.replace("\ufe0f", "")  # "❤️" and "❤" are the same reaction
+
+
+def reaction_value(reactions: list, cfg: ReputationConfig) -> int:
+    emojis = {_norm(r.emoji) for r in reactions if isinstance(r, ReactionTypeEmoji)}
+    if emojis & {_norm(e) for e in cfg.positive}:
+        return 1
+    if emojis & {_norm(e) for e in cfg.negative}:
+        return -1
+    return 0
+
+
+ANNOUNCE_COOLDOWN = 600  # seconds between ordinary title announcements for the same member
+REPEAT_COOLDOWN = 60  # the very same announcement is not repeated within this window
+# (chat, user) -> (when, announced title)
+_last_announce: dict[tuple[int, int], tuple[float, str]] = {}
+
+
+@router.message_reaction()
+async def on_reaction(event: MessageReactionUpdated, app: AppContext, bot: Bot) -> None:
+    if event.chat.id not in app.settings.chats or event.user is None or event.user.is_bot:
+        return
+    value = reaction_value(event.new_reaction, app.config.reputation)
+    # DB stores UTC; local midnight converted to UTC
+    day_start = datetime.combine(datetime.now(app.config.tz).date(), time(0), app.config.tz).astimezone(UTC)
+    async with app.sessionmaker() as session:
+        if value != 0 and is_restricted(await reputation_of(session, event.chat.id, event.user.id)):
+            return  # restricted members can't vote (removing an earlier vote is still allowed)
+        result = await community.apply_vote(
+            session,
+            chat_id=event.chat.id,
+            message_id=event.message_id,
+            voter_id=event.user.id,
+            value=value,
+            day_start=day_start,
+            daily_limit=app.config.reputation.daily_limit,
+            start_balance=app.config.economy.start_balance,
+        )
+        await session.commit()
+    if not result:
+        return
+    log.info("Reputation %+d for %s from %s", result.delta, result.author_id, event.user.id)
+    await announce_title_change(app, bot, event.chat.id, result.author_id, result.reputation - result.delta,
+                                result.reputation)  # fmt: skip
+
+
+async def announce_title_change(app: AppContext, bot: Bot, chat_id: int, user_id: int, old: int, new: int) -> None:
+    cfg = app.config.reputation
+    old_title, new_title = title_for(old, cfg), title_for(new, cfg)
+    if old_title == new_title:
+        return
+    key = (chat_id, user_id)
+    now = monotime.monotonic()
+    last_at, last_title = _last_announce.get(key, (-ANNOUNCE_COOLDOWN, ""))
+    if now - last_at < REPEAT_COOLDOWN and last_title == new_title:
+        return
+    # becoming (or ceasing to be) restricted changes what a member may do, so it is always announced;
+    # ordinary promotions/demotions are rate-limited, so toggling a reaction on a border doesn't spam
+    restriction_changed = is_restricted(new) != is_restricted(old)
+    if not restriction_changed and now - last_at < ANNOUNCE_COOLDOWN:
+        return
+    _last_announce[key] = (now, new_title)
+    async with app.sessionmaker() as session:
+        user = await session.get(User, user_id)
+    name = html.escape(user.display_name if user else str(user_id))
+    title = html.escape(new_title)
+    if is_restricted(new):
+        text = (f"🚫 <b>{name}</b> тепер «{title}» ({new:+d}). Ігри, магазин, перекази та розіграші закриті, "
+                "доки репутація не підніметься до 0")  # fmt: skip
+    elif is_restricted(old):
+        text = f"✅ <b>{name}</b> більше не «{html.escape(cfg.restricted_title)}»: тепер «{title}» і знову в грі"
+    elif new > old:
+        text = f"🏷 <b>{name}</b> отримує титул «{title}» ({new:+d}) 🎉"
+    else:
+        text = f"🏷 <b>{name}</b> понижено до «{title}» ({new:+d})"
+    try:
+        await bot.send_message(chat_id, text, disable_notification=True)
+    except TelegramAPIError as err:
+        log.warning("Failed to announce title change: %s", err)

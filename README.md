@@ -1,8 +1,85 @@
-<h1>Air-alert Telegram bot</h1>
+# Air-alert Telegram bot
 
-The bot sends an air raid warning to your chat, depending on the presets.
+A private Telegram bot for a group chat. It does the following:
 
-In my case, the region Kyiv is specified in the template.
-I'm using a non-official custom service, I got the API on [https://alerts.in.ua/](https://alerts.in.ua/)
+- 🚨 **Air-raid alerts**: start and end, with the duration (via [alerts.in.ua](https://alerts.in.ua)).
+- 💡 **Power monitoring**: pings home routers' static IPs and reports when power goes off or comes back, with a hint from the outage schedule.
+- 🔌 **Outage schedules**: YASNO for Kyiv, DTEK for Kyiv region. `/outages` shows them, and the bot posts when a schedule is published or changed.
+- ☀️ **Morning digest** at 09:00, in one message: weather, the night's alerts, power, schedules, sensors, exchange rates and crypto.
+- 📊 **Group statistics**: messages per member for today, 7 days, 30 days and all time, plus activity ratings.
+- 💰 **Kalet economy**: everyone starts with 10. Every night the day's top 3 get +10 / +5 / +2. `/pay` sends kalets to another member.
+- 🛒 **Shop**: admins add items (often real-life ones), members buy them with kalets.
+- 🎰 **Games**: `/slot`, dice duels `/duel`, a daily lottery `/lottery`. The fee and losses take kalets out of circulation.
+- 🎁 **Daily bonus** `/daily`: random 1–3 kalets once a day, +1 for each consecutive day (up to +7), extra +10 on day 7 and +50 on day 30 of a streak.
+- ⏰ **Reminders**: `/remind 30m зняти пральку`, `/remind 18:00 @user забрати посилку`, `/remind завтра 9:00 …`, `/remind 25.12 10:00 …`; as a reply it reminds about that message. `/reminders` lists and cancels.
+- 🎡 **Поле чудес**: every 2 hours from 09:00 to 21:00 a word appears with one letter open and a category hint; a new letter opens every 20 minutes (not at night). The first to write the word in the chat gets 2 kalets per letter still hidden. Each member has as many attempts as the word has letters. ~900 built-in words, admins add more with `/addword`. `/pole` shows the board.
+- 🎖 **Titles of the day**: «Хто сніговик дня?» or `/day сніговик` gives the title to a random active member until midnight. `/day` lists today's titles.
+- 🎁 **Giveaways**: `/random 1h Сюрстремінг` posts a message with a join button, and a random winner is picked when time is up.
+- ⭐️ **Reputation from reactions**: 👍 ❤️ 🔥 on someone's message gives the author +1, 👎 💩 gives −1. Reputation gives a title (`/titles`). Below 0 the title is «опущений», and that member is locked out of games, the shop, transfers, giveaways, daily rewards and voting.
+- 🌡 Weather (Open-Meteo), 💱 NBU and Monobank rates, 🪙 crypto (Binance), 🏠 Tuya sensors, 📷 RTSP cameras.
+- 🎮 Discord: `/discord` shows who is online and in voice; the main chat is told when someone joins a voice channel, starts streaming, or when everyone has left.
 
-<b>Also</b>, this bot is used more functionally to inform my chat group, where it can send weather information, the latest news and other features.
+Stack: Python 3.13, aiogram 3, APScheduler, SQLAlchemy + SQLite (Alembic migrations), Docker.
+
+## Configuration
+
+| File | What goes in it | In git? |
+|---|---|---|
+| `.env` | tokens: `BOT_TOKEN`, `ADMINS`, `CHATS`, `ALERTS_TOKEN`, `TUYA_*`, `DISCORD_TOKEN` | no, see `.env.example` |
+| `config.toml` | addresses (IP, outage queue, sensors), cameras, alert regions, digest time | no, see `config.example.toml` |
+
+Where to get the keys:
+- `BOT_TOKEN`: @BotFather → `/mybots` → bot → *API Token* (or `/revoke` for a new one).
+- `ALERTS_TOKEN`: request at https://alerts.in.ua/api-request.
+- `TUYA_ACCESS_ID` / `TUYA_ACCESS_SECRET`: https://iot.tuya.com → Cloud → project → Overview. The free *IoT Core* subscription has to be renewed every 6 months.
+- `DISCORD_TOKEN`: https://discord.com/developers/applications → New Application → Bot → Reset Token. On the same tab enable **Presence Intent** and **Server Members Intent**, then invite the bot via OAuth2 → URL Generator (scope `bot`, permission *View Channels*). Put the server ID into `[discord] guild_id` in `config.toml`.
+- A chat's id: add the bot to the group and send `/chatid` from an admin account.
+
+## Run
+
+```bash
+cp .env.example .env && cp config.example.toml config.toml   # fill both in
+docker compose up -d --build
+docker compose logs -f
+```
+
+Check the cameras (ffprobe plus a test snapshot saved to `data/`):
+
+```bash
+docker compose run --rm bot python -m bot.tools.check_rtsp
+docker compose run --rm bot python -m bot.tools.check_rtsp "rtsp://user:pass@host:554/stream"
+```
+
+Local development without Docker (ffmpeg is needed for the camera):
+
+```bash
+python -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest && .venv/bin/ruff check .
+.venv/bin/python -m bot
+```
+
+## Commands
+
+`/weather` `/currency` `/crypto [SYMBOL]` `/alerts` `/power` `/outages` `/sensors` `/cam [id]` `/camv [id]` `/help`
+Group only: `/stats` (yours, or someone else's when sent as a reply), `/top [день|тиждень|місяць|все]`, `/chatstats`, `/balance`, `/pay`, `/rich`, `/rep`, `/shop`, `/slot N`, `/duel @user N`, `/lottery [N]`, `/random [15m|2h|1d] [x3] prize`.
+Admins only: `/system` `/digest` (preview) `/camcheck` `/chatid` `/give` (add or remove kalets), `/additem price [xqty] title`, `/delitem id`, `/purchases`.
+
+**Statistics and reactions need the bot to be a group admin.** In privacy mode a regular bot sees only commands and gets no reaction updates. Admin rights solve both, and no extra permissions are needed.
+
+The bot answers only in chats listed in `CHATS` and in private messages from `ADMINS`. Errors from external APIs go to admins once, plus a "working again" message on recovery.
+
+## Deployment
+
+On push to `main`, GitHub Actions runs ruff and pytest, builds the image into GHCR and runs `docker compose pull && up -d` on the server over SSH. Migrations run on startup.
+
+One-time setup:
+1. A VPS with Ubuntu 24.04 and your SSH key (e.g. a DigitalOcean droplet, 1 GB RAM).
+2. `ssh root@SERVER 'bash -s' < deploy/bootstrap.sh`: Docker, user `deploy`, swap, firewall.
+3. `scp .env config.toml deploy@SERVER:airalert-bot/`
+4. A key for GitHub Actions: `ssh-keygen -t ed25519 -N "" -f ~/.ssh/airalert_deploy`, then append `~/.ssh/airalert_deploy.pub` to `/home/deploy/.ssh/authorized_keys` on the server.
+5. Repository → Settings → Secrets and variables → Actions:
+   `DEPLOY_SSH_KEY` (the private key), `DEPLOY_KNOWN_HOSTS` (output of `ssh-keyscan SERVER`), `DEPLOY_HOST`, `DEPLOY_USER` (`deploy`).
+   Optional variable `DEPLOY_DIR` (default `airalert-bot` in the user's home).
+
+Useful on the server: `cd airalert-bot && docker compose logs -f --tail 100`, `docker compose restart`.
+Only one copy of the bot may run with the same token: stop the local one first.

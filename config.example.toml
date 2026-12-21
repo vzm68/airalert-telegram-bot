@@ -1,0 +1,135 @@
+# Copy to config.toml and adjust. config.toml is git-ignored (it holds IPs and camera passwords).
+
+timezone = "Europe/Kyiv"
+
+[weather]
+name = "Київ"
+latitude = 50.4501
+longitude = 30.5234
+
+[alerts]
+poll_seconds = 20
+# uid from https://api.alerts.in.ua (31 = м. Київ, 14 = Київська область).
+# Hromada/raion uids also work, so you can follow a village precisely.
+regions = [
+  { uid = 31, name = "м. Київ" },
+]
+
+[pinger]
+interval_seconds = 60
+confirmations = 2       # consecutive results needed before announcing a change
+
+[outages]
+check_minutes = 15
+notify_changes = true   # post when a schedule is published or changed
+
+[digest]
+time = 09:00:00
+sections = ["weather", "alerts", "power", "outages", "sensors", "currency", "crypto"]
+
+[crypto]
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB", "DOGE"]
+
+[economy]
+currency = ["калет", "калети", "калетів"]   # plural forms: 1 / 2 / 5
+emoji = "💩"                                # shown after every amount
+start_balance = 10
+daily_rewards = [10, 5, 2]                  # top-1, top-2, top-3 of the day
+rewards_time = 00:00:00                     # when yesterday's winners are paid
+
+[reputation]
+positive = ["👍", "❤", "🔥", "👏", "💯", "🏆", "😍", "🤝", "⚡"]
+negative = ["👎", "💩", "🤡", "🤮"]
+daily_limit = 20                            # votes one member can give per day (0 = unlimited)
+# reputation < 0 -> restricted_title: no games, shop, transfers, giveaways, daily rewards or voting
+restricted_title = "опущений"
+titles = [
+  { min = 0, title = "забродівший" },
+  { min = 1, title = "каловічок" },
+  { min = 6, title = "проходимець" },
+  { min = 11, title = "підручний" },
+  { min = 20, title = "порядочний" },
+  { min = 51, title = "активіст" },
+  { min = 101, title = "смотрящій" },
+  { min = 151, title = "говядина" },
+]
+
+[games.slot]       # /slot: 7️⃣7️⃣7️⃣ ×jackpot, three of a kind ×triple, a pair ×pair (bet back)
+min_bet = 1
+max_bet = 50
+jackpot = 15
+triple = 3
+pair = 1
+
+[games.duel]       # /duel: dice duel, the winner takes both bets minus the fee (burned)
+min_bet = 1
+max_bet = 100
+fee = 0.1
+timeout_seconds = 300
+
+[games.lottery]    # /lottery: daily draw at economy.rewards_time, winner takes the pot minus the fee
+ticket_price = 2
+max_tickets_per_day = 50
+fee = 0.1
+
+[giveaway]         # /random
+default_minutes = 30
+max_days = 7
+
+[daily_titles]     # "Хто сніговик дня?" / /day сніговик
+max_per_user = 5   # new titles one member may start per day
+candidate_days = 7 # only members who wrote in the last N days can be picked
+max_length = 40
+
+[daily_bonus]      # /daily
+min = 1            # random base bonus min..max
+max = 3
+streak_step = 1    # +1 for every consecutive day after the first...
+streak_cap = 7     # ...but never more than +7
+milestones = { 7 = 10, 30 = 50 }  # extra on day N of a streak
+
+[reminders]        # /remind
+max_active = 20    # per member
+max_days = 60
+
+[wheel]            # «Поле чудес»: /pole, admins add words with /addword
+enabled = true
+times = ["09:00", "11:00", "13:00", "15:00", "17:00", "19:00", "21:00"]  # a new word
+reveal_minutes = 20
+reward_per_letter = 2   # per letter still hidden when guessed
+quiet_from = "23:00"    # no letters open at night (guessing still works)
+quiet_to = "09:00"
+min_length = 5
+max_length = 7
+# max_attempts = 0      # wrong guesses per member per word; default = letters in the word, 0 = unlimited
+
+[discord]          # /discord and voice notifications; needs DISCORD_TOKEN in .env
+guild_id = 0       # server ID: Developer Mode -> right click on the server -> Copy Server ID
+# chat_id = -100123   # Telegram chat for notifications; default = the first of CHATS
+cooldown_minutes = 5  # per member, for join and stream notifications
+notify_join = true    # someone joined a voice channel
+notify_empty = true   # everyone has left the voice channels
+notify_stream = true  # someone started screen sharing (Go Live)
+
+# A place = an address you care about. Every field except id/name is optional:
+#   ip     - static public IP of the home router; pinged to detect power loss
+#   outage - outage queue: provider "yasno-kyiv" (м. Київ) or "dtek-kyiv-region" (Київська обл.)
+#   tuya   - Tuya sensor device ids (iot.tuya.com -> Devices)
+[[places]]
+id = "home"
+name = "Вулиця, 1"
+ip = "203.0.113.10"
+outage = { provider = "yasno-kyiv", group = "3.1" }
+tuya = [
+  { id = "bfxxxxxxxxxxxxxxxxxxxx", name = "Вітальня" },
+]
+
+[[places]]
+id = "dacha"
+name = "Село"
+outage = { provider = "dtek-kyiv-region", group = "6.2" }
+
+[[cameras]]
+id = "yard"
+name = "Двір"
+url = "rtsp://user:password@203.0.113.10:554/stream1"

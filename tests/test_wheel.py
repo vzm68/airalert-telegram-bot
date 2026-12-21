@@ -1,0 +1,128 @@
+import random
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+from aiogram.methods import SetMessageReaction
+from sqlalchemy import select
+
+from bot.config import WheelConfig
+from bot.db.models import Member, WheelGame
+from bot.services import wheel
+from tests.test_dispatch import (
+    ANNA,
+    BOHDAN,
+    CHAT,
+    env,  # noqa: F401  (fixture)
+)
+
+TZ = ZoneInfo("Europe/Kyiv")
+CFG = WheelConfig()
+
+
+def at(h, m=0, day=21):
+    return datetime(2026, 12, day, h, m, tzinfo=TZ)
+
+
+def test_builtin_words():
+    words = wheel.builtin_words()
+    usable = [w for w in words if CFG.min_length <= len(w) <= CFG.max_length]
+    assert len(usable) > 700
+    assert all(wheel.LETTERS_RE.match(w) for w in words)
+    assert words["береза"] == "🌳 рослина"
+
+
+def test_next_reveal_skips_night():
+    assert wheel.next_reveal(at(12), CFG) == at(12, 20)
+    assert wheel.next_reveal(at(22, 40), CFG) == at(9, day=22)  # 23:00 is quiet
+    assert wheel.next_reveal(at(22, 39), CFG) == at(22, 59)
+    assert wheel.in_quiet(time(3), CFG) and not wheel.in_quiet(time(9), CFG)
+
+
+def test_board_and_matching():
+    g = WheelGame(word="береза", revealed=[0, 3])
+    assert wheel.board(g) == "Б _ _ Е _ _"
+    assert wheel.hidden(g) == 4 and wheel.prize(g, CFG) == 8
+    assert wheel.matches_board("берега", g)  # fits the open letters
+    assert not wheel.matches_board("привіт", g)
+    assert not wheel.matches_board("берези", WheelGame(word="береза", revealed=[5]))
+    assert wheel.attempts_limit(g, CFG) == 6
+    assert wheel.attempts_limit(g, WheelConfig(max_attempts=0)) == 0
+
+
+async def test_game_flow_service(sessionmaker):
+    rng = random.Random(5)
+    async with sessionmaker() as s:
+        game, old = await wheel.start(s, CHAT.id, at(9), CFG, rng)
+        assert old is None and len(game.revealed) == 1 and CFG.min_length <= len(game.word) <= CFG.max_length
+        steps = 0
+        while not await wheel.reveal(s, game, at(9, 30), CFG, rng):
+            steps += 1
+        assert steps == len(game.word) - 2 and game.finished and game.winner_id is None
+        second, old = await wheel.start(s, CHAT.id, at(12), CFG, rng)
+        third, old = await wheel.start(s, CHAT.id, at(15), CFG, rng)
+        assert old.id == second.id and old.finished  # unfinished word closed by the next one
+        assert len({game.word, second.word, third.word}) == 3  # words don't repeat
+
+
+async def test_guess_flow(env, sessionmaker):  # noqa: F811
+    from bot.handlers.wheel import reveal_due, start_rounds
+    from tests.test_dispatch import env_app
+
+    bot, say, _ = env
+    app = env_app(bot)
+    await say(ANNA, "привіт")
+    await say(BOHDAN, "привіт")
+    await start_rounds(app)
+    assert "Поле чудес" in bot.texts()[-1]
+    async with sessionmaker() as s:
+        game = (await s.scalars(select(WheelGame))).one()
+        game.word, game.revealed = "береза", [0]  # make the test deterministic
+        await s.commit()
+
+    # wrong guesses that fit the board get 👎; Bohdan has 6 attempts
+    for _ in range(5):
+        await say(BOHDAN, "берега")
+    assert isinstance(bot.calls[-1], SetMessageReaction)
+    await say(BOHDAN, "берега")
+    assert "остання спроба" in bot.texts()[-1]
+    calls = len(bot.calls)
+    await say(BOHDAN, "береза")  # out of attempts: ignored even if right
+    await say(ANNA, "привіт")  # normal talk is not a guess
+    assert len(bot.calls) == calls
+
+    # a letter opens
+    async with sessionmaker() as s:
+        g = await s.get(WheelGame, game.id)
+        g.next_reveal_at = datetime.now(UTC) - timedelta(seconds=1)
+        await s.commit()
+    await reveal_due(app)
+    async with sessionmaker() as s:
+        g = await s.get(WheelGame, game.id)
+        opened = len(g.revealed)
+    if not wheel.in_quiet(datetime.now(TZ).time(), app.config.wheel):
+        assert opened == 2 and "Поле чудес" in bot.texts()[-2]  # new board, then the old one is deleted
+        assert type(bot.calls[-1]).__name__ == "DeleteMessage"
+
+    await say(ANNA, "Береза!")
+    win = bot.texts()[-1]
+    prize = (6 - opened) * 2
+    assert "Аня" in win and "БЕРЕЗА" in win and f"+{prize} калет" in win
+    async with sessionmaker() as s:
+        assert (await s.get(Member, (CHAT.id, ANNA.id))).balance == 10 + prize
+        assert (await s.get(WheelGame, game.id)).winner_id == ANNA.id
+    calls = len(bot.calls)
+    await say(BOHDAN, "береза")
+    assert len(bot.calls) == calls  # game over
+
+
+@pytest.mark.parametrize("word", ["шаурма", "ГОЛУБЦІ"])
+async def test_addword(env, sessionmaker, word):  # noqa: F811
+    from bot.db.models import CustomWord
+
+    bot, say, _ = env
+    await say(ANNA, f"/addword {word} 🍲 їжа")  # Anna is an admin in the test settings
+    assert "Додано" in bot.texts()[-1]
+    await say(BOHDAN, "/addword пиріг")  # not an admin
+    async with sessionmaker() as s:
+        assert [w.word for w in await s.scalars(select(CustomWord))] == [word.lower()]

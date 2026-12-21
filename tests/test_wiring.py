@@ -1,0 +1,55 @@
+from aiogram import Bot, Dispatcher
+
+from bot.__main__ import setup_scheduler
+from bot.config import Settings
+from bot.context import AppContext
+from bot.handlers import build_router
+from bot.notify import Notifier
+from bot.services.http import Http
+
+
+async def test_app_wiring(sessionmaker, app_config):
+    settings = Settings(bot_token="123:abc", _env_file=None)
+    bot = Bot("123:abc")
+    app = AppContext(
+        settings=settings,
+        config=app_config,
+        bot=bot,
+        sessionmaker=sessionmaker,
+        http=Http(),
+        notifier=Notifier(bot, [], []),
+    )
+    dp = Dispatcher(app=app)
+    dp.include_router(build_router())
+    sched = setup_scheduler(app)
+    assert {j.id for j in sched.get_jobs()} == {
+        "alerts",
+        "pinger",
+        "outages",
+        "digest",
+        "rewards",
+        "rewards_catchup",
+        "lottery",
+        "lottery_catchup",
+        "giveaways",
+        "reminders",
+        "wheel_0",
+        "wheel_1",
+        "wheel_2",
+        "wheel_3",
+        "wheel_4",
+        "wheel_5",
+        "wheel_6",
+        "wheel_reveal",
+        "heartbeat",
+    }
+    assert set(dp.resolve_used_update_types()) == {"message", "message_reaction", "callback_query"}
+    build_router()._parent_router = None
+    await bot.session.close()
+
+
+def test_settings_split_lists(monkeypatch):
+    monkeypatch.setenv("ADMINS", "1, 2")
+    monkeypatch.setenv("CHATS", "-100500")
+    s = Settings(bot_token="1:a", _env_file=None)
+    assert s.admins == [1, 2] and s.chats == [-100500]

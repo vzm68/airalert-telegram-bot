@@ -1,0 +1,11 @@
+.git
+.github
+.idea
+.venv
+venv
+data
+tests
+.env
+config.toml
+**/__pycache__
+*.md

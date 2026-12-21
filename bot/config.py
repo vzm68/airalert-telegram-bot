@@ -1,0 +1,262 @@
+"""Configuration.
+
+Secrets (tokens, keys) come from environment variables / `.env`.
+Structure (places, cameras, regions, schedule) comes from `config.toml`.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from datetime import time as dtime
+from functools import cached_property
+from pathlib import Path
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def _split_ints(value: object) -> object:
+    if isinstance(value, str):
+        return [int(part) for part in value.replace(" ", "").split(",") if part]
+    if isinstance(value, int):
+        return [value]
+    return value
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    bot_token: str
+    admins: Annotated[list[int], NoDecode] = Field(default_factory=list)
+    chats: Annotated[list[int], NoDecode] = Field(default_factory=list)
+
+    alerts_token: str = ""
+
+    tuya_access_id: str = ""
+    tuya_access_secret: str = ""
+    tuya_region: str = "eu"
+
+    discord_token: str = ""
+
+    config_path: Path = Path("config.toml")
+    database_url: str = "sqlite+aiosqlite:///data/bot.db"
+    log_level: str = "INFO"
+
+    _split = field_validator("admins", "chats", mode="before")(_split_ints)
+
+
+# ---------------------------------------------------------------- config.toml
+
+
+class WeatherConfig(BaseModel):
+    name: str = "Київ"
+    latitude: float = 50.4501
+    longitude: float = 30.5234
+
+
+class AlertRegion(BaseModel):
+    uid: int
+    name: str
+
+
+class AlertsConfig(BaseModel):
+    poll_seconds: int = Field(default=20, ge=10)
+    regions: list[AlertRegion] = Field(default_factory=lambda: [AlertRegion(uid=31, name="м. Київ")])
+
+
+class OutageConfig(BaseModel):
+    provider: Literal["yasno-kyiv", "dtek-kyiv-region"]
+    group: str
+
+
+class TuyaDevice(BaseModel):
+    id: str
+    name: str
+
+
+class Place(BaseModel):
+    id: str
+    name: str
+    ip: str | None = None
+    outage: OutageConfig | None = None
+    tuya: list[TuyaDevice] = Field(default_factory=list)
+
+
+class Camera(BaseModel):
+    id: str
+    name: str
+    url: str
+
+
+class DigestConfig(BaseModel):
+    time: dtime = dtime(9, 0)
+    sections: list[Literal["weather", "alerts", "power", "outages", "sensors", "currency", "crypto"]] = Field(
+        default_factory=lambda: ["weather", "alerts", "power", "outages", "sensors", "currency", "crypto"]
+    )
+
+
+class PingerConfig(BaseModel):
+    interval_seconds: int = Field(default=60, ge=15)
+    # how many consecutive identical results are needed before reporting a change
+    confirmations: int = Field(default=2, ge=1)
+
+
+class OutagesConfig(BaseModel):
+    check_minutes: int = Field(default=15, ge=5)
+    notify_changes: bool = True
+
+
+class CryptoConfig(BaseModel):
+    symbols: list[str] = Field(default_factory=lambda: ["BTC", "ETH", "SOL", "XRP", "BNB", "DOGE"])
+
+
+class EconomyConfig(BaseModel):
+    # Ukrainian plural forms: 1 калет, 2 калети, 5 калетів
+    currency: tuple[str, str, str] = ("калет", "калети", "калетів")
+    emoji: str = "💩"  # shown after every amount and mention of the currency
+    start_balance: int = Field(default=10, ge=0)
+    # payout for daily places 1, 2, 3...
+    daily_rewards: list[int] = Field(default_factory=lambda: [10, 5, 2])
+    # local time when yesterday's results are paid out
+    rewards_time: dtime = dtime(0, 0)
+
+
+class TitleTier(BaseModel):
+    min: int  # lowest reputation for this title
+    title: str
+
+
+def _default_titles() -> list[TitleTier]:
+    tiers = [(0, "забродівший"), (1, "каловічок"), (6, "проходимець"), (11, "підручний"),
+             (20, "порядочний"), (51, "активіст"), (101, "смотрящій"), (151, "говядина")]  # fmt: skip
+    return [TitleTier(min=m, title=t) for m, t in tiers]
+
+
+class ReputationConfig(BaseModel):
+    positive: list[str] = Field(
+        default_factory=lambda: ["👍", "❤", "❤️", "🔥", "👏", "💯", "🏆", "😍", "🤝", "⚡", "😁", "😂", "😅", "😨"]
+    )
+    negative: list[str] = Field(default_factory=lambda: ["👎", "💩", "🤡", "🤮"])
+    # how many reputation votes one member can give per day (0 = unlimited)
+    daily_limit: int = Field(default=20, ge=0)
+    # reputation below 0: this title, and no games, shop, transfers, giveaways, daily rewards or voting
+    restricted_title: str = "опущений"
+    titles: list[TitleTier] = Field(default_factory=_default_titles)
+
+
+class SlotConfig(BaseModel):
+    min_bet: int = Field(default=1, ge=1)
+    max_bet: int = Field(default=50, ge=1)
+    # multipliers of the bet (the bet itself is already taken): return-to-player ≈ 94%
+    jackpot: int = 15  # 7️⃣7️⃣7️⃣
+    triple: int = 3  # three identical symbols
+    pair: int = 1  # two identical symbols: bet back
+
+
+class DuelConfig(BaseModel):
+    min_bet: int = Field(default=1, ge=1)
+    max_bet: int = Field(default=100, ge=1)
+    fee: float = Field(default=0.1, ge=0, lt=1)  # share of the pot burned
+    timeout_seconds: int = Field(default=300, ge=30)
+
+
+class LotteryConfig(BaseModel):
+    ticket_price: int = Field(default=2, ge=1)
+    max_tickets_per_day: int = Field(default=50, ge=1)
+    fee: float = Field(default=0.1, ge=0, lt=1)  # share of the pot burned
+
+
+class GamesConfig(BaseModel):
+    slot: SlotConfig = Field(default_factory=SlotConfig)
+    duel: DuelConfig = Field(default_factory=DuelConfig)
+    lottery: LotteryConfig = Field(default_factory=LotteryConfig)
+
+
+class GiveawayConfig(BaseModel):
+    default_minutes: int = Field(default=30, ge=1)
+    max_days: int = Field(default=7, ge=1)
+
+
+class DailyTitlesConfig(BaseModel):
+    max_per_user: int = Field(default=5, ge=1)  # new titles one member may start per day
+    candidate_days: int = Field(default=7, ge=1)  # only members who wrote in the last N days can be picked
+    max_length: int = Field(default=40, ge=3)
+
+
+class DailyBonusConfig(BaseModel):
+    min: int = Field(default=1, ge=0)  # random base bonus
+    max: int = Field(default=3, ge=0)
+    streak_step: int = Field(default=1, ge=0)  # +N for every consecutive day after the first
+    streak_cap: int = Field(default=7, ge=0)  # streak bonus never exceeds this
+    milestones: dict[int, int] = Field(default_factory=lambda: {7: 10, 30: 50})  # extra on day N of a streak
+
+
+class RemindersConfig(BaseModel):
+    max_active: int = Field(default=20, ge=1)  # per member
+    max_days: int = Field(default=60, ge=1)
+
+
+class WheelConfig(BaseModel):
+    """«Поле чудес»."""
+
+    enabled: bool = True
+    times: list[dtime] = Field(default_factory=lambda: [dtime(h) for h in range(9, 22, 2)])  # new word
+    reveal_minutes: int = Field(default=20, ge=1)
+    reward_per_letter: int = Field(default=2, ge=0)  # per letter still hidden when guessed
+    # no letters are opened at night (guessing still works); quiet_from > quiet_to = across midnight
+    quiet_from: dtime = dtime(23, 0)
+    quiet_to: dtime = dtime(9, 0)
+    min_length: int = Field(default=5, ge=3)
+    max_length: int = Field(default=7, ge=3)
+    # wrong guesses per member per word: None = as many as letters in the word, 0 = unlimited
+    max_attempts: int | None = None
+
+
+class DiscordConfig(BaseModel):
+    guild_id: int | None = None  # server ID (Developer Mode → right click on the server → Copy Server ID)
+    chat_id: int | None = None  # Telegram chat for notifications; empty = the first of CHATS
+    cooldown_minutes: int = Field(default=5, ge=0)  # per member, for join and stream notifications
+    notify_join: bool = True
+    notify_empty: bool = True  # everyone has left the voice channels
+    notify_stream: bool = True
+
+
+class AppConfig(BaseModel):
+    timezone: str = "Europe/Kyiv"
+    weather: WeatherConfig = Field(default_factory=WeatherConfig)
+    alerts: AlertsConfig = Field(default_factory=AlertsConfig)
+    pinger: PingerConfig = Field(default_factory=PingerConfig)
+    outages: OutagesConfig = Field(default_factory=OutagesConfig)
+    digest: DigestConfig = Field(default_factory=DigestConfig)
+    crypto: CryptoConfig = Field(default_factory=CryptoConfig)
+    economy: EconomyConfig = Field(default_factory=EconomyConfig)
+    reputation: ReputationConfig = Field(default_factory=ReputationConfig)
+    games: GamesConfig = Field(default_factory=GamesConfig)
+    giveaway: GiveawayConfig = Field(default_factory=GiveawayConfig)
+    daily_titles: DailyTitlesConfig = Field(default_factory=DailyTitlesConfig)
+    daily_bonus: DailyBonusConfig = Field(default_factory=DailyBonusConfig)
+    reminders: RemindersConfig = Field(default_factory=RemindersConfig)
+    wheel: WheelConfig = Field(default_factory=WheelConfig)
+    discord: DiscordConfig = Field(default_factory=DiscordConfig)
+    places: list[Place] = Field(default_factory=list)
+    cameras: list[Camera] = Field(default_factory=list)
+
+    @cached_property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+    def camera(self, camera_id: str | None) -> Camera | None:
+        if not self.cameras:
+            return None
+        if not camera_id:
+            return self.cameras[0]
+        return next((c for c in self.cameras if c.id.lower() == camera_id.lower()), None)
+
+
+def load_app_config(path: Path) -> AppConfig:
+    if not path.exists():
+        return AppConfig()
+    with path.open("rb") as fh:
+        return AppConfig.model_validate(tomllib.load(fh))

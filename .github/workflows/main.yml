@@ -1,27 +1,72 @@
-name: Deploy to AWS instance
+name: CI / Deploy
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+  pull_request:
 
 jobs:
-  deploy:
+  test:
     runs-on: ubuntu-latest
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v2
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: pytest -q
 
-    - name: Deploy to AWS instance
-      env:
-        PRIVATE_KEY: ${{ secrets.AWS_SSH_PRIVATE_KEY }}
-        HOST: ${{ secrets.AWS_HOST }}
-        USER: ${{ secrets.AWS_USERNAME }}
-      run: |
-        echo "$PRIVATE_KEY" > private_key.pem
-        chmod 600 private_key.pem
-        ssh -o StrictHostKeyChecking=no -i private_key.pem $USER@$HOST '
-            cd /home/$USER/bots/airalert-telegram-bot &&
-            git pull && source venv/bin/activate && pip install -r requirements.txt && deactivate &&
-            sudo systemctl restart airalert-telegram-bot.service
-        '
+  build:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ github.sha }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: deploy
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy over SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+          APP_DIR: ${{ vars.DEPLOY_DIR || 'airalert-bot' }}  # relative to the user's home
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          echo "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          SSH="ssh -i $HOME/.ssh/id_deploy $USER@$HOST"
+          $SSH "mkdir -p $APP_DIR/data"
+          scp -i ~/.ssh/id_deploy docker-compose.yml "$USER@$HOST:$APP_DIR/docker-compose.yml"
+          # the job token works for this pull even when the GHCR package is private
+          echo "$GHCR_TOKEN" | $SSH "docker login ghcr.io -u $GHCR_USER --password-stdin"
+          $SSH "cd $APP_DIR && test -f .env && test -f config.toml" || { echo "::error::$APP_DIR needs .env and config.toml"; exit 1; }
+          $SSH "cd $APP_DIR && export BOT_IMAGE=$IMAGE && docker compose pull && docker compose up -d --remove-orphans"
+          $SSH "docker logout ghcr.io; docker image prune -f"

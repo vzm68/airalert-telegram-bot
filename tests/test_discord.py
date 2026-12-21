@@ -1,0 +1,144 @@
+from types import SimpleNamespace as NS
+
+import discord
+
+from bot.config import DiscordConfig
+from bot.services.discord_watch import DiscordBridge, OnlineMember, Snapshot, VoiceEvents, VoiceMember, VoiceRoom
+from tests.test_dispatch import (
+    ANNA,
+    env,  # noqa: F401  (fixture)
+    env_app,
+)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def test_snapshot_format():
+    snap = Snapshot(
+        guild="Хата",
+        voice=[VoiceRoom("Загальний", [VoiceMember("Вася", streaming=True), VoiceMember("Петя", muted=True)])],
+        online=[
+            OnlineMember("Оля", activity="🎮 Dota 2"),
+            OnlineMember("Діма", status="idle"),
+            OnlineMember("<b>", status="dnd"),
+        ],
+    )
+    text = snap.format()
+    assert "онлайн: 5" in text
+    assert "🔊 <b>Загальний</b>: Вася 📺, Петя 🔇" in text
+    assert "🟢 Онлайн: Оля (🎮 Dota 2)" in text
+    assert "🌙 Відійшли: Діма" in text
+    assert "⛔️ Не турбувати: &lt;b&gt;" in text
+    assert "Нікого" in Snapshot(guild="Хата").format()
+
+
+def test_voice_events_cooldown_and_empty():
+    clock = Clock()
+    ev = VoiceEvents(DiscordConfig(cooldown_minutes=5), clock)
+    assert ev.left(0) is None  # nothing announced yet
+    assert ev.joined(7, "Оля", "A", [], muted=True) == "🔊 <b>Оля</b> заходить у «A» 🔇 без мікрофона"
+    assert ev.joined(8, "Ліна", "A", [], muted=True, deafened=True).endswith("«A» 🎧 без звуку")
+    assert ev.joined(1, "Вася", "Загальний", []) == "🔊 <b>Вася</b> заходить у «Загальний»"
+    assert ev.joined(2, "Петя", "Загальний", ["Вася"]).endswith("(там уже: Вася)")
+    assert ev.left(1) is None  # someone is still there
+    assert ev.left(0) == "🔇 У голосових Discord нікого не лишилось"
+    clock.t += 60
+    assert ev.joined(1, "Вася", "Загальний", []) is None  # cooldown
+    assert ev.left(0) is None  # the rejoin was not announced, so neither is leaving
+    clock.t += 5 * 60
+    assert ev.joined(1, "Вася", "Загальний", []) is not None
+    assert ev.stream(1, "Вася", "Загальний", "Dota 2") == "📺 <b>Вася</b> стрімить у «Загальний»: Dota 2"
+    assert ev.stream(1, "Вася", "Загальний", None) is None
+
+
+def test_voice_events_disabled():
+    ev = VoiceEvents(DiscordConfig(notify_join=False, notify_empty=False, notify_stream=False))
+    assert ev.joined(1, "Вася", "A", []) is None
+    ev.session_announced = True
+    assert ev.left(0) is None
+    assert ev.stream(1, "Вася", "A", None) is None
+
+
+def make_bridge():
+    sent = []
+
+    async def send(text):
+        sent.append(text)
+
+    bridge = DiscordBridge("token", DiscordConfig(guild_id=5, cooldown_minutes=5), send)
+    afk = NS(name="AFK", members=[], position=9)
+    room = NS(name="Загальний", members=[], position=0)
+    guild = NS(id=5, name="Хата", voice_channels=[room, afk], stage_channels=[], afk_channel=afk, members=[])
+    bridge.guild = lambda: guild
+    return bridge, guild, room, afk, sent
+
+
+def member(mid, name, guild, bot=False, activities=()):
+    return NS(id=mid, display_name=name, bot=bot, guild=guild, activities=list(activities), voice=None, status="online")
+
+
+def state(channel=None, stream=False):
+    return NS(channel=channel, self_stream=stream, self_mute=False, mute=False, self_deaf=False, deaf=False)
+
+
+async def test_bridge_voice_flow():
+    bridge, guild, room, afk, sent = make_bridge()
+    vasya = member(1, "Вася", guild, activities=[NS(type=discord.ActivityType.playing, name="Dota 2")])
+    music = member(9, "Музика", guild, bot=True)
+
+    room.members = [music]
+    await bridge.on_voice_state_update(music, state(), state(room))
+    assert sent == []  # bots are not announced
+
+    room.members = [music, vasya]
+    await bridge.on_voice_state_update(vasya, state(), state(room))
+    assert sent[-1] == "🔊 <b>Вася</b> заходить у «Загальний»"  # bots are not listed among those already there
+
+    await bridge.on_voice_state_update(vasya, state(room), state(room, stream=True))
+    assert sent[-1] == "📺 <b>Вася</b> стрімить у «Загальний»: Dota 2"
+
+    room.members, afk.members = [music], [vasya]
+    await bridge.on_voice_state_update(vasya, state(room, stream=True), state(afk))
+    assert sent[-1] == "🔇 У голосових Discord нікого не лишилось"  # AFK and bots don't count
+    assert len(sent) == 3
+
+
+async def test_bridge_snapshot():
+    bridge, guild, room, _afk, _sent = make_bridge()
+    vasya = member(1, "Вася", guild)
+    vasya.voice = state(room)
+    olya = member(2, "Оля", guild, activities=[NS(type=discord.ActivityType.listening, name="Spotify")])
+    off = member(3, "Офлайн", guild)
+    off.status = "offline"
+    bot = member(4, "Музика", guild, bot=True)
+    bot.voice = state(room)
+    bot2 = member(5, "Jockie", guild, bot=True)
+    room.members = [vasya, bot]
+    guild.members = [vasya, olya, off, bot, bot2]
+    text = bridge.snapshot().format()
+    assert "🔊 <b>Загальний</b>: Вася" in text
+    assert "🟢 Онлайн: Оля (🎵 Spotify)" in text
+    assert "Офлайн" not in text and "онлайн: 2" in text
+    assert "Музика" not in text and "Jockie" not in text
+
+
+async def test_discord_command(env):  # noqa: F811
+    bot, say, _ = env
+    await say(ANNA, "/discord")
+    assert "не підключено" in bot.texts()[-1]
+
+    bridge, *_ = make_bridge()
+    env_app(bot).discord = bridge
+    await say(ANNA, "/discord")
+    assert "Discord · Хата" in bot.texts()[-1]
+
+    bridge.guild = lambda: None
+    bridge.error = "неправильний DISCORD_TOKEN"
+    await say(ANNA, "/ds")
+    assert "неправильний DISCORD_TOKEN" in bot.texts()[-1]

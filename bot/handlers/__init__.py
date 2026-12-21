@@ -1,0 +1,45 @@
+from functools import cache
+
+from aiogram import Router
+
+from bot.filters import AllowedChat
+from bot.handlers import (
+    admin,
+    common,
+    community,
+    daily_bonus,
+    daily_titles,
+    games,
+    giveaway,
+    home,
+    info,
+    reactions,
+    reminders,
+    shop,
+    wheel,
+)
+
+
+@cache  # handler modules hold module-level routers, which can be attached only once
+def build_router() -> Router:
+    root = Router(name="root")
+    # admin first: /chatid works in any chat for admins (useful during setup)
+    root.include_router(admin.router)
+    allowed = Router(name="allowed")
+    allowed.message.filter(AllowedChat())
+    allowed.include_routers(
+        common.router,
+        info.router,
+        home.router,
+        community.router,
+        shop.router,
+        games.router,
+        giveaway.router,
+        daily_titles.router,
+        daily_bonus.router,
+        reminders.router,
+        wheel.router,  # last: plain one-word messages may be guesses
+    )
+    root.include_router(allowed)
+    root.include_router(reactions.router)
+    return root
