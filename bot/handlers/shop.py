@@ -33,15 +33,13 @@ def stock_text(stock: int | None) -> str:
     return "" if stock is None else f" · залишилось {stock}"
 
 
-@router.message(Command("shop"), group_only)
-async def shop_cmd(message: Message, app: AppContext) -> None:
+async def shop_view(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardMarkup | None]:
     eco = app.config.economy
     async with app.sessionmaker() as session:
-        items = await shop.list_items(session, message.chat.id)
+        items = await shop.list_items(session, chat_id)
     if not items:
         hint = "\nАдмін може додати товар: <code>/additem 50 Пиво від Віталія</code>"
-        await message.answer("🛒 Магазин поки порожній" + hint)
-        return
+        return "🛒 Магазин поки порожній" + hint, None
     lines = ["🛒 <b>Магазин</b>\n"]
     lines += [
         f"<code>#{i.id}</code> {html.escape(i.title)} — <b>{money(i.price, eco)}</b>{stock_text(i.stock)}"
@@ -58,7 +56,13 @@ async def shop_cmd(message: Message, app: AppContext) -> None:
             for i in items
         ]
     )
-    await message.answer("\n".join(lines), reply_markup=kb)
+    return "\n".join(lines), kb
+
+
+@router.message(Command("shop"), group_only)
+async def shop_cmd(message: Message, app: AppContext) -> None:
+    text, kb = await shop_view(app, message.chat.id)
+    await message.answer(text, reply_markup=kb)
 
 
 @router.callback_query(ShopCb.filter(F.action == "ask"))

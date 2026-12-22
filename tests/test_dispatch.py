@@ -4,15 +4,17 @@ from datetime import UTC, datetime
 
 import pytest
 from aiogram import Bot, Dispatcher
-from aiogram.methods import TelegramMethod
+from aiogram.methods import DeleteMessage, EditMessageText, SendMessage, TelegramMethod
 from aiogram.types import Chat, Message, MessageReactionUpdated, ReactionTypeEmoji, Update, User
 
 from bot.config import Settings
 from bot.context import AppContext
 from bot.db.models import Member
 from bot.handlers import build_router
+from bot.handlers import games as games_handlers
 from bot.middlewares.stats import StatsMiddleware
 from bot.notify import Notifier
+from bot.services import games as games_service
 from bot.services.http import Http
 
 CHAT = Chat(id=-100777, type="supergroup", title="Test")
@@ -51,10 +53,12 @@ class RecordingBot(Bot):
 
 
 @pytest.fixture
-async def env(sessionmaker, app_config):
+async def env(sessionmaker, app_config, monkeypatch):
     from bot.handlers import reactions
 
     reactions._last_announce.clear()  # title announcement cooldown is module state
+    games_handlers.SLOTS.clear()
+    monkeypatch.setattr(games_handlers, "DUEL_SUSPENSE", 0)
     bot = RecordingBot()
     settings = Settings(bot_token="123:abc", chats=[CHAT.id], admins=[1], _env_file=None)
     app = AppContext(
@@ -87,6 +91,8 @@ async def env(sessionmaker, app_config):
 
     bot.press = press
     yield bot, say, react
+    for task in list(games_handlers._background):
+        task.cancel()
     build_router()._parent_router = None  # allow the next test's dispatcher to attach it
     await bot.session.close()
 
@@ -163,40 +169,127 @@ async def test_shop_flow(env, monkeypatch):
     assert "6 калетів" in bot.texts()[-1]
 
 
-async def test_slot_flow(env, monkeypatch):
-    from bot.handlers import games as games_handlers
+def as_sent(bot, call) -> Message:
+    """Like as_message, but for the latest message the bot has sent (its real id matters)."""
+    return Message(message_id=bot.next_id, date=datetime.now(UTC), chat=CHAT, text=call.text)
 
-    monkeypatch.setattr(games_handlers, "DICE_ANIMATION", 0)
+
+def sent_count(bot) -> int:
+    return sum(isinstance(c, SendMessage) for c in bot.calls)
+
+
+def edits(bot) -> list[str]:
+    return [c.text for c in bot.calls if isinstance(c, EditMessageText)]
+
+
+async def balance_of(sessionmaker, user) -> int:
+    async with sessionmaker() as s:
+        return (await s.get(Member, (CHAT.id, user.id))).balance
+
+
+async def test_slot_panel(env, monkeypatch, sessionmaker, app_config):
+    monkeypatch.setattr(app_config.games.slot, "spin_seconds", 0)
+    spins = iter([2, 43, 64])  # pair, three lemons, 777
+    monkeypatch.setattr(games_service, "slot_spin", lambda: next(spins))
     bot, say, _ = env
     await say(ANNA, "привіт")
-    bot.dice_values[:] = [64]  # jackpot
-    await say(ANNA, "/slot 2")
-    assert "ДЖЕКПОТ" in bot.texts()[-1] and "38 калетів" in bot.texts()[-1]  # 10 - 2 + 30
-    bot.dice_values[:] = [2]  # bar bar grapes? -> pair
+    before = sent_count(bot)
+    cmd = await say(ANNA, "/slot 2")
+    call = next(c for c in reversed(bot.calls) if isinstance(c, SendMessage))
+    assert "ставка повернулась" in call.text
+    assert any(isinstance(c, DeleteMessage) and c.message_id == cmd.message_id for c in bot.calls)
+    panel = as_sent(bot, call)
+    spin, less, more, close = buttons(call)
+
+    await bot.press(BOHDAN, panel, spin)
+    assert "не твій автомат" in bot.calls[-1].text
+    await bot.press(ANNA, panel, spin)
+    assert "ТРИ В РЯД" in edits(bot)[-1] and "🍋 🍋 🍋" in edits(bot)[-1]
+    assert await balance_of(sessionmaker, ANNA) == 14  # 10 - 2 + 6
+    assert sent_count(bot) == before + 1  # still a single message
+
+    await bot.press(ANNA, panel, more)
+    assert "ставка 5" in edits(bot)[-1]
+    await bot.press(ANNA, panel, less)
+    assert "ставка 2" in edits(bot)[-1]
+    await bot.press(ANNA, panel, spin)
+    assert "ДЖЕКПОТ" in edits(bot)[-1]
+    assert "ДЖЕКПОТ" in bot.texts()[-1] and sent_count(bot) == before + 2  # announced to the chat
+    assert await balance_of(sessionmaker, ANNA) == 42
+
+    await bot.press(ANNA, panel, close)
+    assert "спінів 3, за гру +32" in edits(bot)[-1]
+    assert bot.calls[-1].reply_markup is None
+
+
+async def test_slot_limits(env, monkeypatch, sessionmaker):
+    monkeypatch.setattr(games_service, "slot_spin", lambda: 5)  # 🍇 in the second reel only: a pair
+    bot, say, _ = env
     await say(ANNA, "/slot 100")
     assert "Ставка від" in bot.texts()[-1]
+    await say(ANNA, "/slot 10")
+    call = next(c for c in reversed(bot.calls) if isinstance(c, SendMessage))
+    panel, spin = as_sent(bot, call), buttons(call)[0]
+    n = len(edits(bot))
+    await bot.press(ANNA, panel, spin)
+    assert "Не так швидко" in bot.calls[-1].text and len(edits(bot)) == n
+    # not enough money: a private alert, no chat message
+    async with sessionmaker() as s:
+        (await s.get(Member, (CHAT.id, ANNA.id))).balance = 3
+        await s.commit()
+    next(iter(games_handlers.SLOTS.values())).last_spin = float("-inf")
+    await bot.press(ANNA, panel, spin)
+    assert bot.calls[-1].show_alert and "Недостатньо" in bot.calls[-1].text
+    assert await balance_of(sessionmaker, ANNA) == 3
 
 
-async def test_duel_flow(env, monkeypatch):
-    from bot.handlers import games as games_handlers
-
-    monkeypatch.setattr(games_handlers, "DICE_ANIMATION", 0)
+async def test_slot_survives_restart_and_closes_when_idle(env, monkeypatch, sessionmaker, app_config):
+    monkeypatch.setattr(games_service, "slot_spin", lambda: 64)
     bot, say, _ = env
+    await say(ANNA, "/slot")  # opens without spinning
+    call = next(c for c in reversed(bot.calls) if isinstance(c, SendMessage))
+    assert await balance_of(sessionmaker, ANNA) == 10
+    games_handlers.SLOTS.clear()  # restart
+    await bot.press(ANNA, as_sent(bot, call), buttons(call)[0])
+    assert "ДЖЕКПОТ" in edits(bot)[-1]
+    assert await balance_of(sessionmaker, ANNA) == 24
+
+    panel = next(iter(games_handlers.SLOTS.values()))
+    panel.touched -= app_config.games.slot.idle_seconds + 1
+    await games_handlers._slot_watch(bot, panel, env_app(bot))
+    assert "награвся" in edits(bot)[-1] and not games_handlers.SLOTS
+
+
+async def start_duel(bot, say, bet):
     await say(ANNA, "привіт")
     await say(BOHDAN, "привіт")
-    await say(ANNA, "/duel @bohdan 5")
-    challenge = bot.calls[-1]
-    accept, _decline = buttons(challenge)
+    await say(ANNA, f"/duel @bohdan {bet}")
+    challenge = next(c for c in reversed(bot.calls) if isinstance(c, SendMessage))
+    return challenge, *buttons(challenge)
+
+
+async def test_duel_flow(env, monkeypatch, sessionmaker):
+    bot, say, _ = env
+    challenge, accept, _decline = await start_duel(bot, say, 5)
+    before = sent_count(bot)
     await bot.press(ANNA, as_message(challenge), accept)
     assert "Прийняти може лише" in (bot.calls[-1].text or "")
-    bot.dice_values[:] = [3, 3, 6, 2]  # draw, then Anna wins
+    monkeypatch.setattr(games_service, "duel_rolls", lambda: [(3, 3), (6, 2)])  # draw, then Anna wins
     await bot.press(BOHDAN, as_message(challenge), accept)
-    final = bot.texts()[-1]
-    assert "Аня" in final and "перемагає (6 : 2)" in final
-    await say(BOHDAN, "/balance")
-    assert "5 калетів" in bot.texts()[-1]
-    await say(ANNA, "/balance")
-    assert "14 калетів" in bot.texts()[-1]  # 10 - 5 + 9
+    final = edits(bot)[-1]
+    assert "нічия" in final and "<b>6</b> : <b>2</b>" in final and "перемагає" in final
+    assert sent_count(bot) == before  # everything happens in the challenge message
+    assert await balance_of(sessionmaker, ANNA) == 14  # 10 - 5 + 9
+    assert await balance_of(sessionmaker, BOHDAN) == 5
+
+
+async def test_duel_tie_keeps_money(env, monkeypatch, sessionmaker):
+    bot, say, _ = env
+    challenge, accept, _ = await start_duel(bot, say, 5)
+    monkeypatch.setattr(games_service, "duel_rolls", lambda: [(1, 1), (2, 2), (3, 3)])
+    await bot.press(BOHDAN, as_message(challenge), accept)
+    assert "при своїх" in edits(bot)[-1]
+    assert [await balance_of(sessionmaker, u) for u in (ANNA, BOHDAN)] == [10, 10]
 
 
 async def test_giveaway_flow(env, sessionmaker, app_config):
@@ -224,34 +317,23 @@ def env_app(bot):
     return bot._app
 
 
-async def test_duel_refunds_when_telegram_fails(env, monkeypatch):
+async def test_duel_result_is_sent_when_editing_fails(env, monkeypatch, sessionmaker):
     from aiogram.exceptions import TelegramRetryAfter
-    from aiogram.methods import SendDice
 
-    from bot.handlers import games as games_handlers
-
-    monkeypatch.setattr(games_handlers, "DICE_ANIMATION", 0)
     bot, say, _ = env
-    await say(ANNA, "привіт")
-    await say(BOHDAN, "привіт")
-    await say(ANNA, "/duel @bohdan 4")
-    accept, _ = buttons(bot.calls[-1])
-    challenge = bot.calls[-1]
-
+    challenge, accept, _ = await start_duel(bot, say, 4)
+    monkeypatch.setattr(games_service, "duel_rolls", lambda: [(1, 6)])
     original = type(bot).__call__
 
     async def flaky(self, method, request_timeout=None):
-        if isinstance(method, SendDice):
+        if isinstance(method, EditMessageText):
             raise TelegramRetryAfter(method=method, message="Too Many Requests", retry_after=10)
         return await original(self, method, request_timeout)
 
     monkeypatch.setattr(type(bot), "__call__", flaky)
     await bot.press(BOHDAN, as_message(challenge), accept)
-    assert "ставки повернуто" in bot.texts()[-1]
-    monkeypatch.setattr(type(bot), "__call__", original)
-    for user in (ANNA, BOHDAN):
-        await say(user, "/balance")
-        assert "10 калетів" in bot.texts()[-1]
+    assert isinstance(bot.calls[-1], SendMessage) and "перемагає" in bot.calls[-1].text
+    assert [await balance_of(sessionmaker, u) for u in (ANNA, BOHDAN)] == [6, 14]
 
 
 async def test_retry_after_middleware(monkeypatch):

@@ -20,8 +20,10 @@ from bot.digest import send_digest
 from bot.handlers import build_router
 from bot.handlers.common import COMMANDS
 from bot.handlers.giveaway import finish_due_giveaways
+from bot.handlers.lottery import remind_lottery
 from bot.handlers.reminders import send_due_reminders
-from bot.handlers.wheel import reveal_due, start_rounds
+from bot.handlers.roulette import roulette_tick
+from bot.handlers.wheel import start_rounds, wheel_tick
 from bot.jobs.alerts import check_alerts
 from bot.jobs.outages import check_outages
 from bot.jobs.pinger import check_power
@@ -32,6 +34,7 @@ from bot.middlewares.throttling import ThrottlingMiddleware
 from bot.notify import Notifier
 from bot.services.discord_watch import DiscordBridge
 from bot.services.http import Http
+from bot.whats_new import announce_updates
 
 log = logging.getLogger("bot")
 HEARTBEAT = Path("data/heartbeat")
@@ -84,10 +87,14 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
     sched.add_job(draw_lotteries, args=[app], id="lottery_catchup")
     sched.add_job(finish_due_giveaways, "interval", seconds=15, args=[app], id="giveaways")
     sched.add_job(send_due_reminders, "interval", seconds=15, args=[app], id="reminders")
+    for i, t in enumerate(cfg.games.lottery.remind_times):
+        sched.add_job(remind_lottery, "cron", hour=t.hour, minute=t.minute, args=[app], id=f"lottery_remind_{i}",
+                      misfire_grace_time=300)  # fmt: skip
     for i, t in enumerate(cfg.wheel.times):
         sched.add_job(start_rounds, "cron", hour=t.hour, minute=t.minute, args=[app], id=f"wheel_{i}",
                       misfire_grace_time=300)  # fmt: skip
-    sched.add_job(reveal_due, "interval", seconds=30, args=[app], id="wheel_reveal")
+    sched.add_job(wheel_tick, "interval", seconds=30, args=[app], id="wheel_reveal")
+    sched.add_job(roulette_tick, "interval", seconds=2, args=[app], id="roulette")
     sched.add_job(heartbeat, "interval", seconds=30, id="heartbeat")
     return sched
 
@@ -149,6 +156,7 @@ async def main() -> None:
         scheduler.start()
         if app.discord:
             app.discord.start()
+        await announce_updates(app)
         await bot.delete_webhook(drop_pending_updates=True)
         # message_reaction updates are only delivered when explicitly requested
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())

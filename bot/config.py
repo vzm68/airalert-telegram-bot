@@ -136,11 +136,35 @@ def _default_titles() -> list[TitleTier]:
 
 class ReputationConfig(BaseModel):
     positive: list[str] = Field(
-        default_factory=lambda: ["👍", "❤", "❤️", "🔥", "👏", "💯", "🏆", "😍", "🤝", "⚡", "😁", "😂", "😅", "😨"]
+        default_factory=lambda: [
+            "👍",
+            "❤️",
+            "🔥",
+            "👏",
+            "💯",
+            "❤",
+            "🏆",
+            "😍",
+            "🤝",
+            "⚡",
+            "😁",
+            "😂",
+            "😅",
+            "😨",
+            "👀",
+            "🥰",
+            "🤣",
+        ]
     )
     negative: list[str] = Field(default_factory=lambda: ["👎", "💩", "🤡", "🤮"])
     # how many reputation votes one member can give per day (0 = unlimited)
     daily_limit: int = Field(default=20, ge=0)
+    # nightly rating for yesterday's messages: places 1, 2, 3..., then everyone else who wrote anything
+    daily_rewards: list[int] = Field(default_factory=lambda: [5, 3, 2])
+    active_reward: int = Field(default=1, ge=0)
+    # silent members lose step x (days of silence in a row): -1, -2, -3...; 0 = no penalty
+    silence_step: int = Field(default=1, ge=0)
+    silence_max: int = Field(default=5, ge=0)  # largest penalty per day, 0 = unlimited
     # reputation below 0: this title, and no games, shop, transfers, giveaways, daily rewards or voting
     restricted_title: str = "опущений"
     titles: list[TitleTier] = Field(default_factory=_default_titles)
@@ -153,6 +177,8 @@ class SlotConfig(BaseModel):
     jackpot: int = 15  # 7️⃣7️⃣7️⃣
     triple: int = 3  # three identical symbols
     pair: int = 1  # two identical symbols: bet back
+    spin_seconds: float = Field(default=3, ge=0)  # pause between spins (Telegram limits message edits)
+    idle_seconds: int = Field(default=180, ge=10)  # an unused panel closes itself
 
 
 class DuelConfig(BaseModel):
@@ -165,13 +191,25 @@ class DuelConfig(BaseModel):
 class LotteryConfig(BaseModel):
     ticket_price: int = Field(default=2, ge=1)
     max_tickets_per_day: int = Field(default=50, ge=1)
+    # reminders to join, sent only when somebody has already bought tickets
+    remind_times: list[dtime] = Field(default_factory=lambda: [dtime(10, 30), dtime(14), dtime(17, 30), dtime(21, 30)])
     fee: float = Field(default=0.1, ge=0, lt=1)  # share of the pot burned
+
+
+class RouletteConfig(BaseModel):
+    betting_seconds: int = Field(default=60, ge=10)
+    # a player who joins at the last moment leaves everybody at least this long to answer
+    extend_seconds: int = Field(default=20, ge=0)
+    chips: list[int] = Field(default_factory=lambda: [1, 5, 10, 25, 50], min_length=1)
+    max_bet: int = Field(default=100, ge=1)  # per member per round, all bets together
+    max_number_bet: int = Field(default=10, ge=1)  # a number pays 36x, so its limit keeps the economy sane
 
 
 class GamesConfig(BaseModel):
     slot: SlotConfig = Field(default_factory=SlotConfig)
     duel: DuelConfig = Field(default_factory=DuelConfig)
     lottery: LotteryConfig = Field(default_factory=LotteryConfig)
+    roulette: RouletteConfig = Field(default_factory=RouletteConfig)
 
 
 class GiveawayConfig(BaseModel):
@@ -204,6 +242,8 @@ class WheelConfig(BaseModel):
     enabled: bool = True
     times: list[dtime] = Field(default_factory=lambda: [dtime(h) for h in range(9, 22, 2)])  # new word
     reveal_minutes: int = Field(default=20, ge=1)
+    # the board moves back to the bottom of the chat after this many messages; 0 = only with a new letter
+    bump_messages: int = Field(default=20, ge=0)
     reward_per_letter: int = Field(default=2, ge=0)  # per letter still hidden when guessed
     # no letters are opened at night (guessing still works); quiet_from > quiet_to = across midnight
     quiet_from: dtime = dtime(23, 0)

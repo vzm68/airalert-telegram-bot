@@ -24,7 +24,7 @@ router = Router(name="wheel")
 group_only = F.chat.type.in_({"group", "supergroup"})
 
 
-def render(game: WheelGame, app: AppContext) -> str:
+def render(game: WheelGame, app: AppContext, new_letter: str | None = None) -> str:
     cfg, eco = app.config.wheel, app.config.economy
     now = datetime.now(app.config.tz)
     nxt = as_utc(game.next_reveal_at).astimezone(app.config.tz)
@@ -34,18 +34,21 @@ def render(game: WheelGame, app: AppContext) -> str:
     return (
         "🎡 <b>Поле чудес</b>\n"
         f"Категорія: {html.escape(game.category)}\n\n"
-        f"<code>{wheel.board(game)}</code>\n\n"
+        + (f"🆕 Відкрилась буква <b>{new_letter.upper()}</b>\n\n" if new_letter else "")
+        + f"<code>{wheel.board(game)}</code>\n\n"
         f"💰 Приз: <b>{money(wheel.prize(game, cfg), eco)}</b> (по {cfg.reward_per_letter} за закриту букву)\n"
         f"⏳ Наступна буква о {when}\n"
         f"{attempts} · пиши слово в чат!"
     )
 
 
-async def post_board(app: AppContext, game: WheelGame) -> None:
+async def post_board(app: AppContext, game: WheelGame, new_letter: str | None = None) -> None:
     """Send the board as a new message (so it is at the bottom of the chat) and remove the old one."""
     old = game.message_id
     try:
-        sent = await app.bot.send_message(game.chat_id, render(game, app), disable_notification=old is not None)
+        sent = await app.bot.send_message(
+            game.chat_id, render(game, app, new_letter), disable_notification=old is not None
+        )
         game.message_id = sent.message_id
     except TelegramAPIError as err:
         log.warning("Failed to post wheel board: %s", err)
@@ -85,11 +88,31 @@ async def start_rounds(app: AppContext) -> None:
                                            disable_notification=True)  # fmt: skip
             except TelegramAPIError:
                 pass
-        await post_board(app, game)
-        async with app.sessionmaker() as session:
-            row = await session.get(WheelGame, game.id)
-            row.message_id = game.message_id
-            await session.commit()
+        await _repost(app, game)
+
+
+async def _repost(app: AppContext, game: WheelGame, new_letter: str | None = None) -> None:
+    await post_board(app, game, new_letter)
+    async with app.sessionmaker() as session:
+        row = await session.get(WheelGame, game.id)
+        row.message_id = game.message_id
+        await session.commit()
+
+
+async def wheel_tick(app: AppContext) -> None:
+    await reveal_due(app)
+    await bump_boards(app)
+
+
+async def bump_boards(app: AppContext) -> None:
+    """Guesses and talk push the board up; bring it back so nobody has to scroll."""
+    limit = app.config.wheel.bump_messages
+    if not limit:
+        return
+    async with app.sessionmaker() as session:
+        buried = await wheel.buried(session, limit)
+    for g in buried:
+        await _repost(app, g)
 
 
 async def reveal_due(app: AppContext) -> None:
@@ -115,31 +138,29 @@ async def reveal_due(app: AppContext) -> None:
             except TelegramAPIError:
                 pass
             continue
-        await post_board(app, g)
-        async with app.sessionmaker() as session:
-            row = await session.get(WheelGame, g.id)
-            row.message_id = g.message_id
-            await session.commit()
+        await _repost(app, g, new_letter=g.word[g.revealed[-1]])
 
 
 # ------------------------------------------------------------------ commands
 
 
-@router.message(Command("pole", "wheel"), group_only)
-async def pole_cmd(message: Message, app: AppContext) -> None:
+async def show_board(app: AppContext, chat_id: int) -> str | None:
+    """Repost the current board; returns a text to show when there is no game now."""
     async with app.sessionmaker() as session:
-        game = await wheel.active(session, message.chat.id)
+        game = await wheel.active(session, chat_id)
     if game is None:
         now = datetime.now(app.config.tz)
         upcoming = sorted(t for t in app.config.wheel.times if t > now.time())
         when = upcoming[0].strftime("%H:%M") if upcoming else f"завтра о {min(app.config.wheel.times):%H:%M}"
-        await message.reply(f"🎡 Зараз слова немає. Наступне — о {when}")
-        return
-    await post_board(app, game)
-    async with app.sessionmaker() as session:
-        row = await session.get(WheelGame, game.id)
-        row.message_id = game.message_id
-        await session.commit()
+        return f"🎡 Зараз слова немає. Наступне — о {when}"
+    await _repost(app, game)
+    return None
+
+
+@router.message(Command("pole", "wheel"), group_only)
+async def pole_cmd(message: Message, app: AppContext) -> None:
+    if text := await show_board(app, message.chat.id):
+        await message.reply(text)
 
 
 @router.message(Command("addword"), IsAdmin())

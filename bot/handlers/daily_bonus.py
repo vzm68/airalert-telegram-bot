@@ -7,6 +7,7 @@ from datetime import datetime, time, timedelta
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import Message
+from aiogram.types import User as TgUser
 
 from bot.context import AppContext
 from bot.services import community, daily_bonus
@@ -22,26 +23,23 @@ def days(n: int) -> str:
     return f"{n} {plural(n, ('день', 'дні', 'днів'))}"
 
 
-@router.message(Command("daily", "bonus"), group_only)
-async def daily_cmd(message: Message, app: AppContext) -> None:
+async def daily_text(app: AppContext, chat_id: int, user: TgUser) -> str:
     cfg, eco = app.config.daily_bonus, app.config.economy
     now = datetime.now(app.config.tz)
     try:
         async with app.sessionmaker() as session:
-            await community.touch_user(session, message.from_user)
-            await ensure_active(session, message.chat.id, message.from_user.id, app.config.reputation)
-            result = await daily_bonus.claim(session, message.chat.id, message.from_user.id, now.date(), cfg, eco)
+            await community.touch_user(session, user)
+            await ensure_active(session, chat_id, user.id, app.config.reputation)
+            result = await daily_bonus.claim(session, chat_id, user.id, now.date(), cfg, eco)
             await session.commit()
     except daily_bonus.AlreadyClaimed as err:
         midnight = datetime.combine(now.date() + timedelta(days=1), time(0), app.config.tz)
-        await message.reply(
+        return (
             f"⏳ Сьогоднішній бонус уже забрано. Наступний — через {human_duration(midnight - now)}\n"
             f"🔥 Серія: {days(err.streak)}"
         )
-        return
     except EconomyError as err:
-        await message.reply(str(err))
-        return
+        return str(err)
 
     lines = [f"🎁 <b>Щоденний бонус: +{money(result.total, eco)}</b>\n", f"🎲 Базовий: +{result.base}"]
     if result.streak > 1:
@@ -57,4 +55,9 @@ async def daily_cmd(message: Message, app: AppContext) -> None:
     if milestone := cfg.milestones.get(nxt):
         hint += f" і 🏆 +{milestone}"
     lines.append(f"<i>{hint}. Пропустиш день — серія згорить</i>")
-    await message.reply("\n".join(lines))
+    return "\n".join(lines)
+
+
+@router.message(Command("daily", "bonus"), group_only)
+async def daily_cmd(message: Message, app: AppContext) -> None:
+    await message.reply(await daily_text(app, message.chat.id, message.from_user))

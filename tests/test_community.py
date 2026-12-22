@@ -6,7 +6,7 @@ from aiogram.types import ReactionTypeEmoji
 from aiogram.types import User as TgUser
 
 from bot.config import AppConfig, EconomyConfig, ReputationConfig
-from bot.db.models import Member, Transaction
+from bot.db.models import DailyStat, Member, Transaction
 from bot.handlers.reactions import reaction_value
 from bot.jobs.rewards import pay_daily_rewards
 from bot.services import community
@@ -113,6 +113,25 @@ def test_reaction_value():
     assert reaction_value([], cfg) == 0
 
 
+def rewards_app(sessionmaker, sent, left=()):
+    async def send_message(chat_id, text, **_):
+        sent.append((chat_id, text))
+
+    async def get_chat_member(chat_id, user_id):
+        return SimpleNamespace(status="left" if user_id in left else "member")
+
+    return SimpleNamespace(
+        config=AppConfig(), sessionmaker=sessionmaker, notifier=FakeNotifier(),
+        settings=SimpleNamespace(chats=[CHAT, 42]),
+        bot=SimpleNamespace(send_message=send_message, get_chat_member=get_chat_member),
+    )  # fmt: skip
+
+
+async def members(sessionmaker, field, *ids):
+    async with sessionmaker() as s:
+        return {uid: getattr(await s.get(Member, (CHAT, uid)), field) for uid in ids}
+
+
 async def test_daily_rewards_once(sessionmaker):
     async with sessionmaker() as s:
         await post(s, 1, 9, name="Аня")
@@ -122,20 +141,59 @@ async def test_daily_rewards_once(sessionmaker):
         await s.commit()
 
     sent = []
-
-    async def send_message(chat_id, text, **_):
-        sent.append((chat_id, text))
-
-    app = SimpleNamespace(
-        config=AppConfig(), sessionmaker=sessionmaker, notifier=FakeNotifier(),
-        settings=SimpleNamespace(chats=[CHAT, 42]), bot=SimpleNamespace(send_message=send_message),
-    )  # fmt: skip
+    app = rewards_app(sessionmaker, sent)
     await pay_daily_rewards(app, DAY)
     await pay_daily_rewards(app, DAY)  # second run must not pay again
+    assert await members(sessionmaker, "balance", 1, 2, 3, 4) == {1: 20, 2: 15, 3: 12, 4: 10}
+    assert await members(sessionmaker, "reputation", 1, 2, 3, 4) == {1: 5, 2: 3, 3: 2, 4: 1}
+    assert len(sent) == 1
+    text = sent[0][1]
+    assert "Аня — 9 · <b>+10 калетів 💩</b> · ⭐️ +5" in text and "Інші, хто писав (1): ⭐️ +1" in text
+    assert "Аня: забродівший → <b>каловічок</b>" in text and "Мовчали" not in text
+
+
+async def test_silence_penalty_grows_and_resets(sessionmaker):
     async with sessionmaker() as s:
-        balances = {uid: (await s.get(Member, (CHAT, uid))).balance for uid in (1, 2, 3, 4)}
-    assert balances == {1: 20, 2: 15, 3: 12, 4: 10}
-    assert len(sent) == 1 and "Аня" in sent[0][1] and "+10 калетів" in sent[0][1] and "+2 калети" in sent[0][1]
+        for uid, name in ((1, "Аня"), (2, "Богдан"), (3, "Віра")):
+            await post(s, uid, 1, name=name)
+            member = await s.get(Member, (CHAT, uid))
+            member.joined_at = datetime(2020, 1, 1, tzinfo=UTC)
+            member.reputation = 10
+        await s.commit()
+    sent = []
+    app = rewards_app(sessionmaker, sent, left={3})
+
+    async def settle(offset, *writers):
+        day = DAY + timedelta(days=offset)
+        async with sessionmaker() as s:
+            s.add_all(DailyStat(chat_id=CHAT, user_id=u, day=day, messages=1) for u in writers)
+            await s.commit()
+        await pay_daily_rewards(app, day)
+        return (await members(sessionmaker, "reputation", 2))[2]
+
+    assert await settle(1, 1) == 9
+    assert await settle(2, 1) == 7
+    assert await settle(3) == 7 and len(sent) == 2  # nobody wrote at all: the bot was off, no penalty
+    assert await settle(4, 1) == 4
+    assert await settle(5, 1) == 0
+    assert await settle(6, 1) == -5
+    assert "Мовчали: Богдан -5" in sent[-1][1] and "🚫 Богдан: забродівший → <b>опущений</b>" in sent[-1][1]
+    assert await settle(7, 1) == -10  # the sixth day in a row: capped at 5
+    assert await settle(8, 1, 2) == -9  # restricted members still earn +1 for writing, without a place
+    assert (await members(sessionmaker, "balance", 2))[2] == 10
+    assert await settle(9, 1) == -10  # the count starts over
+    assert (await members(sessionmaker, "reputation", 3))[3] == 10  # left the group
+
+
+async def test_newcomers_are_not_punished(sessionmaker):
+    async with sessionmaker() as s:
+        await post(s, 1, 1, name="Аня")
+        await community.touch_user(s, TgUser(id=2, is_bot=False, first_name="Новенький"))
+        m = await community.ensure_member(s, CHAT, 2, 10)
+        m.joined_at = datetime.combine(DAY, datetime.min.time(), tzinfo=UTC) + timedelta(hours=12)
+        await s.commit()
+    await pay_daily_rewards(rewards_app(sessionmaker, []), DAY)
+    assert (await members(sessionmaker, "reputation", 2))[2] == 0
 
 
 def test_stickers_and_gifs_are_not_counted():

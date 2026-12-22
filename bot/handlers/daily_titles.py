@@ -55,23 +55,26 @@ async def give_title(message: Message, raw_name: str, app: AppContext) -> None:
         )
 
 
+async def day_text(app: AppContext, chat_id: int) -> str:
+    day = datetime.now(app.config.tz).date()
+    async with app.sessionmaker() as session:
+        rows = await daily_titles.today_titles(session, chat_id, day)
+    if not rows:
+        return (
+            "🎖 Сьогодні титулів ще немає.\n"
+            "Напиши <code>Хто сніговик дня?</code> або <code>/day сніговик</code> — і я оберу випадкового учасника"
+        )
+    lines = ["🎖 <b>Титули дня</b> (до 00:00)\n"]
+    lines += [f"• {html.escape(t.name)} дня — <b>{html.escape(u.display_name)}</b>" for t, u in rows]
+    return "\n".join(lines)
+
+
 @router.message(Command("day"), group_only)
 async def day_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
     if command.args:
         await give_title(message, command.args, app)
         return
-    day = datetime.now(app.config.tz).date()
-    async with app.sessionmaker() as session:
-        rows = await daily_titles.today_titles(session, message.chat.id, day)
-    if not rows:
-        await message.answer(
-            "🎖 Сьогодні титулів ще немає.\n"
-            "Напиши <code>Хто сніговик дня?</code> або <code>/day сніговик</code> — і я оберу випадкового учасника"
-        )
-        return
-    lines = ["🎖 <b>Титули дня</b> (до 00:00)\n"]
-    lines += [f"• {html.escape(t.name)} дня — <b>{html.escape(u.display_name)}</b>" for t, u in rows]
-    await message.answer("\n".join(lines))
+    await message.answer(await day_text(app, message.chat.id))
 
 
 @router.message(group_only, F.text.regexp(daily_titles.QUESTION_RE).as_("match"))

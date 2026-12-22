@@ -1,4 +1,4 @@
-"""Daily payout for the most active members of each group."""
+"""Nightly settlement of each group: kalets and rating for activity, lotteries."""
 
 from __future__ import annotations
 
@@ -6,25 +6,58 @@ import html
 import logging
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import func, select
+from aiogram.exceptions import TelegramAPIError
 
+from bot.config import ReputationConfig
 from bot.context import AppContext
-from bot.db.models import DailyStat
 from bot.db.state import get_state, set_state
+from bot.handlers.lottery import drop_panel
 from bot.services import community, games
-from bot.services.community import money, plural
-from bot.services.titles import restricted_ids
+from bot.services.community import RatingChange, money, plural
+from bot.services.titles import is_restricted, restricted_ids, title_for
 from bot.utils import mention
 
 log = logging.getLogger(__name__)
 MEDALS = ["🥇", "🥈", "🥉"]
+MAX_NAMES = 25
 AUTHORS_TTL = timedelta(days=30)
 
 
+async def _left_chat(app: AppContext, chat_id: int, user_ids: list[int]) -> set[int]:
+    """Who is no longer in the group: they must not be punished for silence forever."""
+    gone = set()
+    for user_id in user_ids:
+        try:
+            member = await app.bot.get_chat_member(chat_id, user_id)
+            if getattr(member, "status", None) in ("left", "kicked"):
+                gone.add(user_id)
+        except TelegramAPIError as err:
+            log.warning("Can't check member %s of %s: %s", user_id, chat_id, err)
+    return gone
+
+
+def _title_changes(changes: list[RatingChange], cfg: ReputationConfig) -> list[str]:
+    lines = []
+    for c in changes:
+        old, new = title_for(c.reputation - c.delta, cfg), title_for(c.reputation, cfg)
+        if old != new:
+            icon = "🚫" if is_restricted(c.reputation) else "⬆️" if c.delta > 0 else "⬇️"
+            lines.append(f"{icon} {html.escape(c.user.display_name)}: {html.escape(old)} → <b>{html.escape(new)}</b>")
+    return lines
+
+
+def _shorten(items: list[str]) -> list[str]:
+    """Keep the summary below Telegram's message limit."""
+    return items if len(items) <= MAX_NAMES else [*items[:MAX_NAMES], f"…і ще {len(items) - MAX_NAMES}"]
+
+
 async def pay_daily_rewards(app: AppContext, day: date | None = None) -> None:
-    """Pay yesterday's (or `day`'s) top members. Safe to run repeatedly: each day is paid once."""
+    """Settle yesterday (or `day`): kalets and rating for activity, a growing penalty for silence.
+
+    Safe to run repeatedly: each day is settled once.
+    """
     day = day or datetime.now(app.config.tz).date() - timedelta(days=1)
-    eco = app.config.economy
+    eco, rep = app.config.economy, app.config.reputation
     for chat_id in app.settings.chats:
         if chat_id >= 0:  # private chats have no activity contest
             continue
@@ -32,41 +65,68 @@ async def pay_daily_rewards(app: AppContext, day: date | None = None) -> None:
         async with app.sessionmaker() as session:
             if await get_state(session, key):
                 continue
-            # restricted members are skipped; the next most active take their place
+            silent_ids = [m.user_id for m in await community.silent_members(session, chat_id, day, app.config.tz)]
+        gone = await _left_chat(app, chat_id, silent_ids) if rep.silence_step else set()
+
+        async with app.sessionmaker() as session:
+            ranked = await community.top_messages(session, chat_id, day, None, until=day)
+            # restricted members get no place; the next most active take theirs
             excluded = await restricted_ids(session, chat_id)
-            ranked = await community.top_messages(
-                session, chat_id, day, len(eco.daily_rewards) + len(excluded), until=day
-            )
-            winners = [(u, n) for u, n in ranked if u.id not in excluded][: len(eco.daily_rewards)]
-            total, active = (
-                await session.execute(
-                    select(func.coalesce(func.sum(DailyStat.messages), 0), func.count(DailyStat.user_id)).where(
-                        DailyStat.chat_id == chat_id, DailyStat.day == day, DailyStat.messages > 0
+            contenders = [(u, n) for u, n in ranked if u.id not in excluded]
+            place_of = {u.id: i for i, (u, _) in enumerate(contenders)}
+
+            top, changes, others = [], [], 0
+            for user, n in ranked:
+                place = place_of.get(user.id)
+                kalets = eco.daily_rewards[place] if place is not None and place < len(eco.daily_rewards) else 0
+                if kalets:
+                    member = await community.change_balance(
+                        session, chat_id, user.id, kalets, f"daily_top_{place + 1}", start_balance=eco.start_balance
                     )
-                )
-            ).one()
-            lines = []
-            for place, ((user, n), reward) in enumerate(zip(winners, eco.daily_rewards, strict=False)):
-                await community.change_balance(
-                    session, chat_id, user.id, reward, f"daily_top_{place + 1}", start_balance=eco.start_balance
-                )
-                medal = MEDALS[place] if place < 3 else f"{place + 1}."
-                lines.append(f"{medal} {html.escape(user.display_name)} — {n} · <b>+{money(reward, eco)}</b>")
-            await set_state(session, key, {"paid": [u.id for u, _ in winners]})
+                else:
+                    member = await community.ensure_member(session, chat_id, user.id, eco.start_balance)
+                change = community.reward_activity(member, place, rep)
+                changes.append(change)
+                if kalets:
+                    medal = MEDALS[place] if place < 3 else f"{place + 1}."
+                    top.append(
+                        f"{medal} {html.escape(user.display_name)} — {n} · "
+                        f"<b>+{money(kalets, eco)}</b> · ⭐️ {change.delta:+d}"
+                    )
+                else:
+                    others += 1
+
+            silent = []
+            if ranked and rep.silence_step:  # a day without any messages = the bot was off, nobody is to blame
+                for member in await community.silent_members(session, chat_id, day, app.config.tz):
+                    if member.user_id not in gone:
+                        silent.append(community.punish_silence(member, rep))
+            changes += silent
+            await set_state(session, key, {"paid": [u.id for u, _ in contenders[: len(eco.daily_rewards)]]})
             await community.prune_message_authors(session, datetime.now(UTC) - AUTHORS_TTL)
             await session.commit()
 
-        if not winners:
+        if not ranked:
             log.info("No activity in %s on %s, nothing to pay", chat_id, day)
             continue
-        text = (
-            f"🏆 <b>Підсумки дня {day:%d.%m}</b>\n\n"
-            + "\n".join(lines)
-            + f"\n\n💬 Всього: {total} {plural(int(total), ('повідомлення', 'повідомлення', 'повідомлень'))}"
-            f" від {active} учасн."
+        total = sum(n for _, n in ranked)
+        blocks = [f"🏆 <b>Підсумки дня {day:%d.%m}</b>"]
+        if top:
+            blocks.append("\n".join(top))
+        if others and rep.active_reward:
+            blocks.append(f"✍️ Інші, хто писав ({others}): ⭐️ +{rep.active_reward}")
+        if silent:
+            silent.sort(key=lambda c: c.delta)
+            names = [f"{html.escape(c.user.display_name)} {c.delta:+d}" for c in silent]
+            blocks.append("🤐 Мовчали: " + ", ".join(_shorten(names)))
+        if titles := _title_changes(changes, rep):
+            blocks.append("🏷 <b>Нові титули</b>\n" + "\n".join(_shorten(titles)))
+        blocks.append(
+            f"💬 Всього: {total} {plural(total, ('повідомлення', 'повідомлення', 'повідомлень'))}"
+            f" від {len(ranked)} учасн."
         )
         try:
-            await app.bot.send_message(chat_id, text, disable_notification=True)
+            await app.bot.send_message(chat_id, "\n\n".join(blocks), disable_notification=True)
         except Exception as err:  # noqa: BLE001 - payout is done, the announcement is best effort
             log.warning("Failed to announce rewards in %s: %s", chat_id, err)
 
@@ -96,6 +156,12 @@ async def draw_lotteries(app: AppContext, day: date | None = None) -> None:
             f"🎉 Виграє {mention(result.winner_id, name)} ({result.winner_tickets} квит.) — "
             f"<b>+{money(result.prize, eco)}</b>" + (f"\n🔥 Згоріло {result.burned}" if result.burned else "")
         )
+        if result.refunded:
+            text = (
+                f"🎟 <b>Лотерея {day:%d.%m}</b>\n"
+                f"Грав лише {html.escape(name)}, тож розіграшу не було: {money(result.prize, eco)} повернуто"
+            )
+        await drop_panel(app, chat_id, day)
         try:
             await app.bot.send_message(chat_id, text)
         except Exception as err:  # noqa: BLE001

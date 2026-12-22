@@ -13,8 +13,11 @@ from bot.handlers import (
     giveaway,
     home,
     info,
+    lottery,
+    menu,
     reactions,
     reminders,
+    roulette,
     shop,
     wheel,
 )
@@ -29,11 +32,14 @@ def build_router() -> Router:
     allowed.message.filter(AllowedChat())
     allowed.include_routers(
         common.router,
+        menu.router,
         info.router,
         home.router,
         community.router,
         shop.router,
         games.router,
+        roulette.router,
+        lottery.router,
         giveaway.router,
         daily_titles.router,
         daily_bonus.router,

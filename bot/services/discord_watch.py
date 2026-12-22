@@ -51,21 +51,24 @@ class Snapshot:
 
     def format(self) -> str:
         e = html.escape
-        lines = [f"🎮 <b>Discord · {e(self.guild)}</b> — онлайн: {self.total}"]
+        blocks = [f"🎮 <b>Discord · {e(self.guild)}</b> — онлайн: {self.total}"]
+        rooms = []
         for room in self.voice:
             names = []
             for m in room.members:
                 flags = ("📺" if m.streaming else "") + ("🎧" if m.deafened else "🔇" if m.muted else "")
                 names.append(e(m.name) + (f" {flags}" if flags else ""))
-            lines.append(f"🔊 <b>{e(room.name)}</b>: {', '.join(names)}")
+            rooms.append(f"🔊 <b>{e(room.name)}</b>: {', '.join(names)}")
+        if rooms:
+            blocks.append("\n".join(rooms))
         for status, label in (("online", "🟢 Онлайн"), ("idle", "🌙 Відійшли"), ("dnd", "⛔️ Не турбувати")):
             members = [m for m in self.online if m.status == status]
             if members:
                 names = [e(m.name) + (f" ({e(m.activity)})" if m.activity else "") for m in members]
-                lines.append(f"{label}: {', '.join(names)}")
+                blocks.append(f"<b>{label}</b>: {', '.join(names)}")
         if self.total == 0:
-            lines.append("😴 Нікого немає")
-        return "\n".join(lines)
+            blocks.append("😴 Нікого немає")
+        return "\n\n".join(blocks)
 
 
 class VoiceEvents:
@@ -105,7 +108,7 @@ class VoiceEvents:
         if in_voice_after > 0 or not self.session_announced:
             return None
         self.session_announced = False
-        return "🔇 У голосових Discord нікого не лишилось" if self.cfg.notify_empty else None
+        return "🔇 У голосових Discord нікого не лишилось 🥺" if self.cfg.notify_empty else None
 
     def stream(self, member_id: int, name: str, channel: str, activity: str | None) -> str | None:
         if not self.cfg.notify_stream or not self._ready("stream", member_id):

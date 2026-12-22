@@ -9,13 +9,13 @@ A private Telegram bot for a group chat. It does the following:
 - 📊 **Group statistics**: messages per member for today, 7 days, 30 days and all time, plus activity ratings.
 - 💰 **Kalet economy**: everyone starts with 10. Every night the day's top 3 get +10 / +5 / +2. `/pay` sends kalets to another member.
 - 🛒 **Shop**: admins add items (often real-life ones), members buy them with kalets.
-- 🎰 **Games**: `/slot`, dice duels `/duel`, a daily lottery `/lottery`. The fee and losses take kalets out of circulation.
+- 🎰 **Games**: `/slot` (one message with buttons per player), dice duels `/duel` (played inside the challenge message), a daily lottery `/lottery` (one shared message with buy buttons, reminders during the day once somebody has bought a ticket, full refund if there was only one player), European roulette `/roulette`: one shared table, anyone bets with buttons for 60 seconds (numbers: `/bet 17 5`), one spin for all. The fee and losses take kalets out of circulation.
 - 🎁 **Daily bonus** `/daily`: random 1–3 kalets once a day, +1 for each consecutive day (up to +7), extra +10 on day 7 and +50 on day 30 of a streak.
 - ⏰ **Reminders**: `/remind 30m зняти пральку`, `/remind 18:00 @user забрати посилку`, `/remind завтра 9:00 …`, `/remind 25.12 10:00 …`; as a reply it reminds about that message. `/reminders` lists and cancels.
 - 🎡 **Поле чудес**: every 2 hours from 09:00 to 21:00 a word appears with one letter open and a category hint; a new letter opens every 20 minutes (not at night). The first to write the word in the chat gets 2 kalets per letter still hidden. Each member has as many attempts as the word has letters. ~900 built-in words, admins add more with `/addword`. `/pole` shows the board.
 - 🎖 **Titles of the day**: «Хто сніговик дня?» or `/day сніговик` gives the title to a random active member until midnight. `/day` lists today's titles.
 - 🎁 **Giveaways**: `/random 1h Сюрстремінг` posts a message with a join button, and a random winner is picked when time is up.
-- ⭐️ **Reputation from reactions**: 👍 ❤️ 🔥 on someone's message gives the author +1, 👎 💩 gives −1. Reputation gives a title (`/titles`). Below 0 the title is «опущений», and that member is locked out of games, the shop, transfers, giveaways, daily rewards and voting.
+- ⭐️ **Reputation from reactions**: 👍 ❤️ 🔥 on someone's message gives the author +1, 👎 💩 gives −1. Every night the day's top 3 also get +5 / +3 / +2 and everyone else who wrote gets +1; silent members lose 1, then 2, then 3… for each silent day in a row (at most 5 a day). Reputation gives a title (`/titles`). Below 0 the title is «опущений», and that member is locked out of games, the shop, transfers, giveaways, daily rewards and voting.
 - 🌡 Weather (Open-Meteo), 💱 NBU and Monobank rates, 🪙 crypto (Binance), 🏠 Tuya sensors, 📷 RTSP cameras.
 - 🎮 Discord: `/discord` shows who is online and in voice; the main chat is told when someone joins a voice channel, starts streaming, or when everyone has left.
 
@@ -60,8 +60,10 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 
 ## Commands
 
+`/menu` opens everything below with buttons, edited in one message. The "/" list in Telegram shows only the most used commands.
+
 `/weather` `/currency` `/crypto [SYMBOL]` `/alerts` `/power` `/outages` `/sensors` `/cam [id]` `/camv [id]` `/help`
-Group only: `/stats` (yours, or someone else's when sent as a reply), `/top [день|тиждень|місяць|все]`, `/chatstats`, `/balance`, `/pay`, `/rich`, `/rep`, `/shop`, `/slot N`, `/duel @user N`, `/lottery [N]`, `/random [15m|2h|1d] [x3] prize`.
+Group only: `/stats` (yours, or someone else's when sent as a reply), `/top [день|тиждень|місяць|все]`, `/chatstats`, `/balance`, `/pay`, `/rich`, `/rep`, `/shop`, `/slot N`, `/duel @user N`, `/lottery [N]`, `/roulette`, `/bet 17 5`, `/random [15m|2h|1d] [x3] prize`.
 Admins only: `/system` `/digest` (preview) `/camcheck` `/chatid` `/give` (add or remove kalets), `/additem price [xqty] title`, `/delitem id`, `/purchases`.
 
 **Statistics and reactions need the bot to be a group admin.** In privacy mode a regular bot sees only commands and gets no reaction updates. Admin rights solve both, and no extra permissions are needed.
@@ -87,6 +89,8 @@ One-time setup:
 5. Repository → Settings → Secrets and variables → Actions:
    `DEPLOY_SSH_KEY` (the private key), `DEPLOY_KNOWN_HOSTS` (output of `ssh-keyscan SERVER`), `DEPLOY_HOST`, `DEPLOY_USER` (`deploy`).
    Optional variable `DEPLOY_DIR` (default `airalert-bot` in the user's home).
+
+Release notes: add a `Note` to `bot/whats_new.py`, and after the deploy the bot posts it to the group once.
 
 Useful on the server: `cd airalert-bot && docker compose logs -f --tail 100`, `docker compose restart`.
 Only one copy of the bot may run with the same token: stop the local one first.

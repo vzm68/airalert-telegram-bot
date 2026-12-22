@@ -101,6 +101,7 @@ async def test_guess_flow(env, sessionmaker):  # noqa: F811
         g = await s.get(WheelGame, game.id)
         opened = len(g.revealed)
     if not wheel.in_quiet(datetime.now(TZ).time(), app.config.wheel):
+        assert "Відкрилась буква <b>" in bot.texts()[-2]
         assert opened == 2 and "Поле чудес" in bot.texts()[-2]  # new board, then the old one is deleted
         assert type(bot.calls[-1]).__name__ == "DeleteMessage"
 
@@ -114,6 +115,32 @@ async def test_guess_flow(env, sessionmaker):  # noqa: F811
     calls = len(bot.calls)
     await say(BOHDAN, "береза")
     assert len(bot.calls) == calls  # game over
+
+
+async def test_buried_board_moves_down(env, sessionmaker, monkeypatch):  # noqa: F811
+    from bot.handlers.wheel import bump_boards, start_rounds
+    from tests.test_dispatch import env_app
+
+    bot, say, _ = env
+    app = env_app(bot)
+    monkeypatch.setattr(app.config.wheel, "bump_messages", 3)
+    await start_rounds(app)
+    async with sessionmaker() as s:
+        game = (await s.scalars(select(WheelGame))).one()
+        game.message_id = 1  # the fake chat numbers members' messages from 1
+        await s.commit()
+    for text in ("раз", "два", "три"):
+        await say(ANNA, text)  # ids 1..3: two of them are below the board
+    calls = len(bot.calls)
+    await bump_boards(app)
+    assert len(bot.calls) == calls
+    await say(ANNA, "чотири")
+    await bump_boards(app)
+    assert "Поле чудес" in bot.texts()[-2] and "Відкрилась" not in bot.texts()[-2]
+    assert bot.calls[-1].message_id == 1  # the old board is deleted
+    calls = len(bot.calls)
+    await bump_boards(app)
+    assert len(bot.calls) == calls
 
 
 @pytest.mark.parametrize("word", ["шаурма", "ГОЛУБЦІ"])

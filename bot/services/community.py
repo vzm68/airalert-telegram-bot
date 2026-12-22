@@ -6,13 +6,13 @@ All functions take an open AsyncSession; callers commit.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 
 from aiogram.types import User as TgUser
 from sqlalchemy import Select, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.config import EconomyConfig
+from bot.config import EconomyConfig, ReputationConfig
 from bot.db.models import DailyStat, Member, MessageAuthor, ReputationVote, Transaction, User
 
 
@@ -225,7 +225,7 @@ def _totals_query(chat_id: int, since: date | None, until: date | None = None) -
 
 
 async def top_messages(
-    session: AsyncSession, chat_id: int, since: date | None, limit: int, until: date | None = None
+    session: AsyncSession, chat_id: int, since: date | None, limit: int | None, until: date | None = None
 ) -> list[tuple[User, int]]:
     totals = _totals_query(chat_id, since, until).subquery()
     rows = await session.execute(
@@ -339,6 +339,40 @@ async def apply_vote(
     member = await ensure_member(session, chat_id, author.user_id, start_balance)
     member.reputation += value - old
     return VoteResult(author.user_id, value - old, member.reputation)
+
+
+@dataclass(slots=True)
+class RatingChange:
+    user: User
+    delta: int
+    reputation: int  # after the change
+    silent_days: int = 0
+
+
+async def silent_members(session: AsyncSession, chat_id: int, day: date, tz: tzinfo) -> list[Member]:
+    """Members without counted messages on `day`. Those first seen that day or later are not judged yet."""
+    wrote = select(DailyStat.user_id).where(DailyStat.chat_id == chat_id, DailyStat.day == day, DailyStat.messages > 0)
+    rows = await session.scalars(select(Member).where(Member.chat_id == chat_id, Member.user_id.not_in(wrote)))
+    return [m for m in rows.all() if as_utc(m.joined_at).astimezone(tz).date() < day]
+
+
+def reward_activity(member: Member, place: int | None, cfg: ReputationConfig) -> RatingChange:
+    """Nightly rating for a member who wrote something; `place` is 0-based, None = outside the top."""
+    in_top = place is not None and place < len(cfg.daily_rewards)
+    delta = cfg.daily_rewards[place] if in_top else cfg.active_reward
+    member.reputation += delta
+    member.silent_days = 0
+    return RatingChange(member.user, delta, member.reputation)
+
+
+def punish_silence(member: Member, cfg: ReputationConfig) -> RatingChange:
+    """-1 for the first silent day, -2 for the second in a row and so on."""
+    member.silent_days += 1
+    penalty = member.silent_days * cfg.silence_step
+    if cfg.silence_max:
+        penalty = min(penalty, cfg.silence_max)
+    member.reputation -= penalty
+    return RatingChange(member.user, -penalty, member.reputation, member.silent_days)
 
 
 async def prune_message_authors(session: AsyncSession, before: datetime) -> int:

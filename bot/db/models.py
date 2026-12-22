@@ -84,6 +84,8 @@ class Member(Base):
     # /daily bonus: last claimed local day and the current streak of consecutive days
     daily_last: Mapped[date | None] = mapped_column(Date, nullable=True)
     daily_streak: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # days in a row without a counted message, as of the last nightly settlement
+    silent_days: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(lazy="joined")
@@ -270,3 +272,28 @@ class CustomWord(Base):
     category: Mapped[str] = mapped_column(String(64))
     added_by: Mapped[int] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RouletteRound(Base):
+    """One spin of the shared roulette table."""
+
+    __tablename__ = "roulette_rounds"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    opener_id: Mapped[int] = mapped_column(BigInteger)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    closes_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    result: Mapped[int | None] = mapped_column(Integer, nullable=True)  # None = nobody bet
+
+
+class RouletteBet(Base):
+    __tablename__ = "roulette_bets"
+    __table_args__ = (UniqueConstraint("round_id", "user_id", "spot"),)
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    round_id: Mapped[int] = mapped_column(ForeignKey("roulette_rounds.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    spot: Mapped[str] = mapped_column(String(8))  # "red", "d1", "17"...
+    amount: Mapped[int] = mapped_column(Integer)

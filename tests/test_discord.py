@@ -32,9 +32,9 @@ def test_snapshot_format():
     text = snap.format()
     assert "онлайн: 5" in text
     assert "🔊 <b>Загальний</b>: Вася 📺, Петя 🔇" in text
-    assert "🟢 Онлайн: Оля (🎮 Dota 2)" in text
-    assert "🌙 Відійшли: Діма" in text
-    assert "⛔️ Не турбувати: &lt;b&gt;" in text
+    assert "\n\n<b>🟢 Онлайн</b>: Оля (🎮 Dota 2)\n\n" in text
+    assert "<b>🌙 Відійшли</b>: Діма" in text
+    assert "<b>⛔️ Не турбувати</b>: &lt;b&gt;" in text
     assert "Нікого" in Snapshot(guild="Хата").format()
 
 
@@ -47,7 +47,7 @@ def test_voice_events_cooldown_and_empty():
     assert ev.joined(1, "Вася", "Загальний", []) == "🔊 <b>Вася</b> заходить у «Загальний»"
     assert ev.joined(2, "Петя", "Загальний", ["Вася"]).endswith("(там уже: Вася)")
     assert ev.left(1) is None  # someone is still there
-    assert ev.left(0) == "🔇 У голосових Discord нікого не лишилось"
+    assert ev.left(0) == "🔇 У голосових Discord нікого не лишилось 🥺"
     clock.t += 60
     assert ev.joined(1, "Вася", "Загальний", []) is None  # cooldown
     assert ev.left(0) is None  # the rejoin was not announced, so neither is leaving
@@ -105,7 +105,7 @@ async def test_bridge_voice_flow():
 
     room.members, afk.members = [music], [vasya]
     await bridge.on_voice_state_update(vasya, state(room, stream=True), state(afk))
-    assert sent[-1] == "🔇 У голосових Discord нікого не лишилось"  # AFK and bots don't count
+    assert sent[-1] == "🔇 У голосових Discord нікого не лишилось 🥺"  # AFK and bots don't count
     assert len(sent) == 3
 
 
@@ -123,7 +123,7 @@ async def test_bridge_snapshot():
     guild.members = [vasya, olya, off, bot, bot2]
     text = bridge.snapshot().format()
     assert "🔊 <b>Загальний</b>: Вася" in text
-    assert "🟢 Онлайн: Оля (🎵 Spotify)" in text
+    assert "<b>🟢 Онлайн</b>: Оля (🎵 Spotify)" in text
     assert "Офлайн" not in text and "онлайн: 2" in text
     assert "Музика" not in text and "Jockie" not in text
 

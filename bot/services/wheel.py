@@ -9,11 +9,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from enum import Enum
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import WheelConfig
-from bot.db.models import CustomWord, WheelAttempt, WheelGame
+from bot.db.models import CustomWord, MessageAuthor, WheelAttempt, WheelGame
 from bot.services.wheel_words import CATEGORIES, WORDS
 
 LETTERS_RE = re.compile(r"^[а-щьюяґєії]+$")
@@ -141,6 +141,17 @@ async def start(
     session.add(game)
     await session.flush()
     return game, old
+
+
+async def buried(session: AsyncSession, limit: int) -> list[WheelGame]:
+    """Active games whose board has at least `limit` members' messages below it."""
+    below = (
+        select(func.count())
+        .select_from(MessageAuthor)
+        .where(MessageAuthor.chat_id == WheelGame.chat_id, MessageAuthor.message_id > WheelGame.message_id)
+        .scalar_subquery()
+    )
+    return list((await session.scalars(select(WheelGame).where(WheelGame.finished.is_(False), below >= limit))).all())
 
 
 async def due(session: AsyncSession, now: datetime) -> list[WheelGame]:

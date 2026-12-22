@@ -53,20 +53,21 @@ async def camv_cmd(message: Message, command: CommandObject, app: AppContext) ->
     await status.delete()
 
 
+async def sensors_text(app: AppContext) -> str:
+    if not app.tuya.enabled:
+        return "🌡 Tuya не налаштовано (немає TUYA_ACCESS_ID / TUYA_ACCESS_SECRET)"
+    return format_readings(await app.tuya.read_places(app.config.places))
+
+
 @router.message(Command("sensors"), flags={"throttle": 10})
 async def sensors_cmd(message: Message, app: AppContext) -> None:
-    if not app.tuya.enabled:
-        await message.reply("🌡 Tuya не налаштовано (немає TUYA_ACCESS_ID / TUYA_ACCESS_SECRET)")
-        return
-    await message.answer(format_readings(await app.tuya.read_places(app.config.places)))
+    await message.answer(await sensors_text(app))
 
 
-@router.message(Command("outages", "graph"), flags={"throttle": 5})
-async def outages_cmd(message: Message, app: AppContext) -> None:
+async def outages_text(app: AppContext) -> str:
     places = [p for p in app.config.places if p.outage]
     if not places:
-        await message.reply("🔌 Адреси з чергами не налаштовані")
-        return
+        return "🔌 Адреси з чергами не налаштовані"
     results = await asyncio.gather(*(app.outages.for_place(p) for p in places), return_exceptions=True)
     blocks = []
     for place, res in zip(places, results, strict=True):
@@ -74,19 +75,26 @@ async def outages_cmd(message: Message, app: AppContext) -> None:
             blocks.append(f"🔌 <b>{html.escape(place.name)}</b>: ❌ <code>{html.escape(str(res)[:150])}</code>")
         else:
             blocks.append(format_place_schedule(place, res))
-    await message.answer("\n\n".join(blocks))
+    return "\n\n".join(blocks)
+
+
+@router.message(Command("outages", "graph"), flags={"throttle": 5})
+async def outages_cmd(message: Message, app: AppContext) -> None:
+    await message.answer(await outages_text(app))
+
+
+async def power_text(app: AppContext) -> str:
+    return await power_section(app) or "💡 Немає адрес з IP для перевірки"
 
 
 @router.message(Command("power", "light"))
 async def power_cmd(message: Message, app: AppContext) -> None:
-    await message.answer(await power_section(app) or "💡 Немає адрес з IP для перевірки")
+    await message.answer(await power_text(app))
 
 
-@router.message(Command("alerts", "alert"))
-async def alerts_cmd(message: Message, app: AppContext) -> None:
+async def alerts_text(app: AppContext) -> str:
     if not app.alerts.enabled:
-        await message.reply("🚨 Немає ALERTS_TOKEN — моніторинг тривог вимкнено")
-        return
+        return "🚨 Немає ALERTS_TOKEN — моніторинг тривог вимкнено"
     lines = ["🚨 <b>Тривоги</b>"]
     async with app.sessionmaker() as session:
         for region in app.config.alerts.regions:
@@ -95,4 +103,9 @@ async def alerts_cmd(message: Message, app: AppContext) -> None:
             lines.append(f"{html.escape(region.name)}: {icon}")
     lines.append(f"\n<i>Перевірено {datetime.now(UTC).astimezone(app.config.tz):%H:%M}</i>")
     lines.append('🗺 <a href="https://alerts.in.ua">Мапа тривог</a>')
-    await message.answer("\n".join(lines), disable_web_page_preview=True)
+    return "\n".join(lines)
+
+
+@router.message(Command("alerts", "alert"))
+async def alerts_cmd(message: Message, app: AppContext) -> None:
+    await message.answer(await alerts_text(app), disable_web_page_preview=True)

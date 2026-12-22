@@ -30,10 +30,7 @@ async def set_rep(sessionmaker, user_id, rep):
         await s.commit()
 
 
-async def test_restricted_member_is_locked_out(env, sessionmaker, monkeypatch):  # noqa: F811
-    from bot.handlers import games as games_handlers
-
-    monkeypatch.setattr(games_handlers, "DICE_ANIMATION", 0)
+async def test_restricted_member_is_locked_out(env, sessionmaker):  # noqa: F811
     bot, say, _ = env
     await say(ANNA, "привіт")
     await say(BOHDAN, "привіт")
@@ -78,12 +75,9 @@ async def test_title_change_is_announced_and_restricted_cannot_vote(env, session
 
 
 async def test_daily_rewards_skip_restricted(sessionmaker):
-    from types import SimpleNamespace
-
-    from bot.config import AppConfig
     from bot.jobs.rewards import pay_daily_rewards
     from tests.test_community import CHAT as CHAT_ID
-    from tests.test_community import DAY, post
+    from tests.test_community import DAY, post, rewards_app
 
     async with sessionmaker() as s:
         await post(s, 1, 9, name="Аня")
@@ -93,13 +87,7 @@ async def test_daily_rewards_skip_restricted(sessionmaker):
         (await s.get(Member, (CHAT_ID, 1))).reputation = -5
         await s.commit()
 
-    async def send_message(*_, **__):
-        return None
-
-    app = SimpleNamespace(
-        config=AppConfig(), sessionmaker=sessionmaker,
-        settings=SimpleNamespace(chats=[CHAT_ID]), bot=SimpleNamespace(send_message=send_message),
-    )  # fmt: skip
+    app = rewards_app(sessionmaker, [])
     await pay_daily_rewards(app, DAY)
     async with sessionmaker() as s:
         balances = {u: (await s.get(Member, (CHAT_ID, u))).balance for u in (1, 2, 3, 4)}

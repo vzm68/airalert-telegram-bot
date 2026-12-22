@@ -69,6 +69,16 @@ async def test_lottery_buy_and_draw(sessionmaker):
         assert await games.draw_lottery(s, CHAT, DAY + timedelta(days=1), cfg, ECO) is None
 
 
+async def test_lottery_with_one_player_is_refunded(sessionmaker):
+    cfg = LotteryConfig(ticket_price=2, fee=0.1)
+    async with sessionmaker() as s:
+        await post(s, 1)
+        await games.buy_tickets(s, CHAT, 1, DAY, 3, cfg, ECO)
+        result = await games.draw_lottery(s, CHAT, DAY, cfg, ECO)
+        assert result.refunded and (result.prize, result.burned) == (6, 0)
+        assert (await s.get(Member, (CHAT, 1))).balance == 10
+
+
 def test_weighted_pick_is_fair_enough():
     rng = random.Random(42)
     wins = [games.pick_weighted([(1, 1), (2, 3)], rng) for _ in range(4000)]
@@ -101,3 +111,15 @@ async def test_giveaway_lifecycle(sessionmaker):
         winners = await giveaway.finish(s, g, rng=random.Random(0))
         assert sorted(w.id for w in winners) == [2, 3]  # 2 winners out of 2 participants
         assert await giveaway.toggle_entry(s, g.id, 1) is None  # finished
+
+
+def test_bet_ladder_and_rolls():
+    cfg = SlotConfig(min_bet=2, max_bet=30)
+    assert games.next_bet(7, 1, cfg) == 10 and games.next_bet(7, -1, cfg) == 5
+    assert games.next_bet(20, 1, cfg) == 30 and games.next_bet(30, 1, cfg) == 30
+    assert games.next_bet(2, -1, cfg) == 2
+    assert {games.slot_spin() for _ in range(5000)} == set(range(1, 65))
+    for _ in range(200):
+        rounds = games.duel_rolls()
+        assert 1 <= len(rounds) <= games.DUEL_ROUNDS
+        assert all(a == b for a, b in rounds[:-1])

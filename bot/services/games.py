@@ -1,7 +1,8 @@
 """Kalet games: 🎰 slot machine, dice duels and a daily lottery.
 
-Randomness for slots and duels comes from Telegram's animated dice (sendDice), so nobody,
-including the bot owner, can rig the outcome. The lottery uses the OS CSPRNG.
+Slots and duels live in a single edited message, so they can't use Telegram's animated dice
+(those are always separate messages). All randomness comes from the OS CSPRNG; the slot keeps
+Telegram's 1..64 encoding, so the odds are the same as with the animated 🎰.
 """
 
 from __future__ import annotations
@@ -19,8 +20,27 @@ from bot.services.community import EconomyError, change_balance, ensure_member, 
 
 # ------------------------------------------------------------------ slot
 
-SLOT_SYMBOLS = ["▪️", "🍇", "🍋", "7️⃣"]  # bar, grapes, lemon, seven — Telegram's encoding order
+SLOT_SYMBOLS = ["🔔", "🍇", "🍋", "7️⃣"]  # Telegram's encoding order (its "bar" is shown as a bell)
 SEVEN = 3
+JACKPOT = "ДЖЕКПОТ"
+
+
+BET_LADDER = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]
+
+
+def slot_spin() -> int:
+    return secrets.randbelow(64) + 1
+
+
+def slot_line(value: int) -> str:
+    return " ".join(SLOT_SYMBOLS[r] for r in slot_reels(value))
+
+
+def next_bet(bet: int, step: int, cfg: SlotConfig) -> int:
+    """The neighbouring bet on the ladder (step is +1 or -1), kept within the limits."""
+    if step > 0:
+        return min(next((b for b in BET_LADDER if b > bet), cfg.max_bet), cfg.max_bet)
+    return max(next((b for b in reversed(BET_LADDER) if b < bet), cfg.min_bet), cfg.min_bet)
 
 
 def slot_reels(value: int) -> list[int]:
@@ -35,7 +55,7 @@ def slot_multiplier(value: int, cfg: SlotConfig) -> tuple[int, str]:
     reels = slot_reels(value)
     distinct = len(set(reels))
     if distinct == 1:
-        return (cfg.jackpot, "ДЖЕКПОТ") if reels[0] == SEVEN else (cfg.triple, "три в ряд")
+        return (cfg.jackpot, JACKPOT) if reels[0] == SEVEN else (cfg.triple, "три в ряд")
     if distinct == 2:
         return cfg.pair, "пара"
     return 0, "мимо"
@@ -56,6 +76,23 @@ async def take_bet(
 
 
 # ------------------------------------------------------------------ duel
+
+
+DUEL_ROUNDS = 3  # draws are re-rolled; that many draws in a row is a tie
+
+
+def roll_die() -> int:
+    return secrets.randbelow(6) + 1
+
+
+def duel_rolls() -> list[tuple[int, int]]:
+    """Rounds of a duel; the last one decides it (or is a draw too)."""
+    rounds: list[tuple[int, int]] = []
+    while len(rounds) < DUEL_ROUNDS:
+        rounds.append((roll_die(), roll_die()))
+        if rounds[-1][0] != rounds[-1][1]:
+            break
+    return rounds
 
 
 def duel_payout(bet: int, fee: float) -> tuple[int, int]:
@@ -110,6 +147,7 @@ class LotteryResult:
     prize: int
     burned: int
     state: LotteryState
+    refunded: bool = False  # the only player got everything back
 
 
 def pick_weighted(entries: list[tuple[int, int]], rng: secrets.SystemRandom | None = None) -> int:
@@ -128,6 +166,10 @@ async def draw_lottery(
     state = await lottery_state(session, chat_id, day, cfg)
     if not state.entries:
         return None
+    if state.players == 1:  # nobody to play against: no fee either
+        only, tickets = state.entries[0]
+        await change_balance(session, chat_id, only, state.pot, "lottery_refund", start_balance=eco.start_balance)
+        return LotteryResult(only, tickets, state.pot, 0, state, refunded=True)
     winner = pick_weighted(state.entries, rng)
     burned = int(state.pot * cfg.fee)
     prize = state.pot - burned

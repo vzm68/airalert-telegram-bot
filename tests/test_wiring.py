@@ -31,6 +31,10 @@ async def test_app_wiring(sessionmaker, app_config):
         "rewards_catchup",
         "lottery",
         "lottery_catchup",
+        "lottery_remind_0",
+        "lottery_remind_1",
+        "lottery_remind_2",
+        "lottery_remind_3",
         "giveaways",
         "reminders",
         "wheel_0",
@@ -41,6 +45,7 @@ async def test_app_wiring(sessionmaker, app_config):
         "wheel_5",
         "wheel_6",
         "wheel_reveal",
+        "roulette",
         "heartbeat",
     }
     assert set(dp.resolve_used_update_types()) == {"message", "message_reaction", "callback_query"}

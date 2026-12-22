@@ -38,9 +38,13 @@ daily_rewards = [10, 5, 2]                  # top-1, top-2, top-3 of the day
 rewards_time = 00:00:00                     # when yesterday's winners are paid
 
 [reputation]
-positive = ["👍", "❤", "🔥", "👏", "💯", "🏆", "😍", "🤝", "⚡"]
+positive = ["👍", "❤", "🔥", "👏", "💯", "🏆", "😍", "🤝", "⚡", "😁", "😨", "👀", "🥰", "🤣"]
 negative = ["👎", "💩", "🤡", "🤮"]
 daily_limit = 20                            # votes one member can give per day (0 = unlimited)
+daily_rewards = [5, 3, 2]                   # nightly rating for the top-1, top-2, top-3 of the day
+active_reward = 1                           # everyone else who wrote at least one message
+silence_step = 1                            # silence: -1, -2, -3... for each day in a row (0 = off)
+silence_max = 5                             # largest penalty per day (0 = unlimited)
 # reputation < 0 -> restricted_title: no games, shop, transfers, giveaways, daily rewards or voting
 restricted_title = "опущений"
 titles = [
@@ -60,6 +64,8 @@ max_bet = 50
 jackpot = 15
 triple = 3
 pair = 1
+spin_seconds = 3   # pause between spins of one member
+idle_seconds = 180 # an unused panel closes itself
 
 [games.duel]       # /duel: dice duel, the winner takes both bets minus the fee (burned)
 min_bet = 1
@@ -67,9 +73,17 @@ max_bet = 100
 fee = 0.1
 timeout_seconds = 300
 
+[games.roulette]   # /roulette: European roulette, one shared table per chat
+betting_seconds = 60
+extend_seconds = 20  # a new player at the last moment leaves at least this long
+chips = [1, 5, 10, 25, 50]
+max_bet = 100      # per member per round, all bets together
+max_number_bet = 10  # on a single number (it pays 36x)
+
 [games.lottery]    # /lottery: daily draw at economy.rewards_time, winner takes the pot minus the fee
 ticket_price = 2
 max_tickets_per_day = 50
+remind_times = ["10:30", "14:00", "17:30", "21:30"]  # only if somebody has bought tickets
 fee = 0.1
 
 [giveaway]         # /random
@@ -96,6 +110,7 @@ max_days = 60
 enabled = true
 times = ["09:00", "11:00", "13:00", "15:00", "17:00", "19:00", "21:00"]  # a new word
 reveal_minutes = 20
+bump_messages = 20      # the board moves to the bottom after this many messages (0 = only with a new letter)
 reward_per_letter = 2   # per letter still hidden when guessed
 quiet_from = "23:00"    # no letters open at night (guessing still works)
 quiet_to = "09:00"

@@ -74,21 +74,17 @@ async def resolve_target(message: Message, command: CommandObject, app: AppConte
 # ------------------------------------------------------------------ stats
 
 
-@router.message(Command("stats", "me"), group_only)
-async def stats_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
-    target = await resolve_target(message, command, app)
-    user_id = target[0] if target else message.from_user.id
+async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
     async with app.sessionmaker() as session:
-        st = await community.member_stats(session, message.chat.id, user_id, today(app))
-        day_titles = await daily_titles.titles_of(session, message.chat.id, user_id, today(app))
+        st = await community.member_stats(session, chat_id, user_id, today(app))
+        day_titles = await daily_titles.titles_of(session, chat_id, user_id, today(app))
     if st is None:
-        await message.reply("🤷 Про цього учасника ще немає статистики")
-        return
+        return "🤷 Про цього учасника ще немає статистики"
     eco = app.config.economy
     rank = f"#{st.rank_total} з {st.members_total}" if st.rank_total else "—"
     rank_today = f"#{st.rank_today}" if st.rank_today else "ще не писав(ла)"
     since = st.member.joined_at.strftime("%d.%m.%Y")
-    await message.reply(
+    return (
         f"📊 <b>{name(st.user)}</b>\n\n"
         f"💬 Повідомлення:\n"
         f"  сьогодні: <b>{st.messages.today}</b> ({rank_today})\n"
@@ -103,12 +99,18 @@ async def stats_cmd(message: Message, command: CommandObject, app: AppContext) -
     )
 
 
-@router.message(Command("chatstats"), group_only)
-async def chatstats_cmd(message: Message, app: AppContext) -> None:
+@router.message(Command("stats", "me"), group_only)
+async def stats_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
+    target = await resolve_target(message, command, app)
+    user_id = target[0] if target else message.from_user.id
+    await message.reply(await stats_text(app, message.chat.id, user_id))
+
+
+async def chatstats_text(app: AppContext, chat_id: int) -> str:
     day = today(app)
     async with app.sessionmaker() as session:
-        st = await community.chat_stats(session, message.chat.id, day)
-        leaders = await community.top_messages(session, message.chat.id, day, 3)
+        st = await community.chat_stats(session, chat_id, day)
+        leaders = await community.top_messages(session, chat_id, day, 3)
     lines = [
         "📈 <b>Статистика чату</b>\n",
         f"💬 Сьогодні: <b>{st.messages.today}</b> від {st.active_today} учасн.",
@@ -120,27 +122,35 @@ async def chatstats_cmd(message: Message, app: AppContext) -> None:
     if leaders:
         lines.append("\n🏃 Лідери дня:")
         lines += [f"{MEDALS[i]} {name(u)} — {n}" for i, (u, n) in enumerate(leaders)]
-    await message.answer("\n".join(lines))
+    return "\n".join(lines)
+
+
+@router.message(Command("chatstats"), group_only)
+async def chatstats_cmd(message: Message, app: AppContext) -> None:
+    await message.answer(await chatstats_text(app, message.chat.id))
+
+
+async def top_text(app: AppContext, chat_id: int, user_id: int, period: str) -> str:
+    day = today(app)
+    week_start, month_start = community.period_starts(day)
+    since = {"today": day, "week": week_start, "month": month_start, "all": None}[period]
+    async with app.sessionmaker() as session:
+        rows = await community.top_messages(session, chat_id, since, limit=30)
+    if not rows:
+        return f"🤐 {PERIOD_TITLE[period].capitalize()} ще ніхто нічого не написав"
+    lines = [f"🏆 <b>Рейтинг активності {PERIOD_TITLE[period]}</b>\n"]
+    for i, (user, n) in enumerate(rows):
+        place = MEDALS[i] if i < 3 else f"{i + 1}."
+        me = " 👈" if user.id == user_id else ""
+        lines.append(f"{place} {name(user)} — {n}{me}")
+    lines.append("\n<i>/top день · тиждень · місяць · все</i>")
+    return "\n".join(lines)
 
 
 @router.message(Command("top"), group_only)
 async def top_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
     period = PERIODS.get((command.args or "все").split()[0].lower(), "all")
-    day = today(app)
-    week_start, month_start = community.period_starts(day)
-    since = {"today": day, "week": week_start, "month": month_start, "all": None}[period]
-    async with app.sessionmaker() as session:
-        rows = await community.top_messages(session, message.chat.id, since, limit=30)
-    if not rows:
-        await message.answer(f"🤐 {PERIOD_TITLE[period].capitalize()} ще ніхто нічого не написав")
-        return
-    lines = [f"🏆 <b>Рейтинг активності {PERIOD_TITLE[period]}</b>\n"]
-    for i, (user, n) in enumerate(rows):
-        place = MEDALS[i] if i < 3 else f"{i + 1}."
-        me = " 👈" if user.id == message.from_user.id else ""
-        lines.append(f"{place} {name(user)} — {n}{me}")
-    lines.append("\n<i>/top день · тиждень · місяць · все</i>")
-    await message.answer("\n".join(lines))
+    await message.answer(await top_text(app, message.chat.id, message.from_user.id, period))
 
 
 # ------------------------------------------------------------------ economy
@@ -208,35 +218,44 @@ async def give_cmd(message: Message, command: CommandObject, app: AppContext) ->
     await message.reply(f"🏦 {target[1]}: {sign}{money(abs(amount), eco)} → {money(member.balance, eco)}")
 
 
-@router.message(Command("rich"), group_only)
-async def rich_cmd(message: Message, app: AppContext) -> None:
+async def rich_text(app: AppContext, chat_id: int) -> str:
     eco = app.config.economy
     async with app.sessionmaker() as session:
-        members = await community.top_members(session, message.chat.id, "balance", 20)
+        members = await community.top_members(session, chat_id, "balance", 20)
     if not members:
-        await message.answer("💰 Поки що гаманців немає")
-        return
+        return "💰 Поки що гаманців немає"
     lines = [f"💰 <b>Найбагатші</b> ({currency_name(eco)})\n"]
     for i, m in enumerate(members):
         place = MEDALS[i] if i < 3 else f"{i + 1}."
         lines.append(f"{place} {name(m.user)} — {m.balance}")
-    await message.answer("\n".join(lines))
+    return "\n".join(lines)
 
 
-@router.message(Command("rep"), group_only)
-async def rep_cmd(message: Message, app: AppContext) -> None:
+@router.message(Command("rich"), group_only)
+async def rich_cmd(message: Message, app: AppContext) -> None:
+    await message.answer(await rich_text(app, message.chat.id))
+
+
+async def rep_text(app: AppContext, chat_id: int) -> str:
     async with app.sessionmaker() as session:
-        members = [m for m in await community.top_members(session, message.chat.id, "reputation", 20) if m.reputation]
+        members = [m for m in await community.top_members(session, chat_id, "reputation", 20) if m.reputation]
     if not members:
-        await message.answer("⭐️ Репутацію ще ніхто не заробив. Ставте 👍 / ❤️ / 🔥 на повідомлення інших!")
-        return
+        return "⭐️ Репутацію ще ніхто не заробив. Пишіть у чат і ставте 👍 / ❤️ / 🔥 на повідомлення інших!"
     lines = ["⭐️ <b>Репутація</b>\n"]
     for i, m in enumerate(members):
         place = MEDALS[i] if i < 3 else f"{i + 1}."
         lines.append(f"{place} {name(m.user)} — {m.reputation:+d} · {title_label(m.reputation, app)}")
     rep = app.config.reputation
-    lines.append(f"\n<i>{' '.join(rep.positive[:5])} = +1 · {' '.join(rep.negative[:3])} = −1 · титули: /titles</i>")
-    await message.answer("\n".join(lines))
+    lines.append(
+        f"\n<i>{' '.join(rep.positive[:5])} і т.д. = +1 · {' '.join(rep.negative[:3])} і т.д. = −1 · "
+        "титули: /titles</i>"
+    )
+    return "\n".join(lines)
+
+
+@router.message(Command("rep"), group_only)
+async def rep_cmd(message: Message, app: AppContext) -> None:
+    await message.answer(await rep_text(app, message.chat.id))
 
 
 def title_label(reputation: int, app: AppContext) -> str:
@@ -244,8 +263,7 @@ def title_label(reputation: int, app: AppContext) -> str:
     return f"🚫 <b>{title}</b>" if is_restricted(reputation) else f"<b>{title}</b>"
 
 
-@router.message(Command("titles"))
-async def titles_cmd(message: Message, app: AppContext) -> None:
+async def titles_text(app: AppContext) -> str:
     cfg = app.config.reputation
     tiers = sorted(cfg.titles, key=lambda t: t.min)
     lines = ["🏷 <b>Титули за репутацією</b>\n", f"менше 0 — 🚫 <b>{html.escape(cfg.restricted_title)}</b>"]
@@ -260,4 +278,9 @@ async def titles_cmd(message: Message, app: AppContext) -> None:
         f"\n🚫 «{html.escape(cfg.restricted_title)}» не можуть грати, купувати, переказувати калети, "
         "брати участь у розіграшах, отримувати нагороди дня і ставити оцінки, доки репутація не стане ≥ 0"
     )
-    await message.answer("\n".join(lines))
+    return "\n".join(lines)
+
+
+@router.message(Command("titles"))
+async def titles_cmd(message: Message, app: AppContext) -> None:
+    await message.answer(await titles_text(app))
