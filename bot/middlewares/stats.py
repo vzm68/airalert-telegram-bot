@@ -11,6 +11,7 @@ from aiogram import BaseMiddleware
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, TelegramObject
 
+from bot.middlewares.words import command_for
 from bot.services import community
 from bot.services.spam import SpamGuard
 
@@ -35,6 +36,8 @@ def has_words(text: str) -> bool:
 def is_counted(message: Message) -> bool:
     if message.text and message.text.startswith("/"):
         return False  # commands don't count
+    if command_for(message):
+        return False  # «баланс» is a command too
     if any(getattr(message, attr, None) for attr in NOT_COUNTED):
         return False
     if message.text is not None and not has_words(message.text):

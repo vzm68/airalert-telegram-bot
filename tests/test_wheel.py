@@ -17,7 +17,7 @@ from tests.test_dispatch import (
 )
 
 TZ = ZoneInfo("Europe/Kyiv")
-CFG = WheelConfig()
+CFG = WheelConfig(reveal_minutes=20, reward_per_letter=2)
 
 
 def at(h, m=0, day=21):
@@ -107,8 +107,8 @@ async def test_guess_flow(env, sessionmaker):  # noqa: F811
 
     await say(ANNA, "Береза!")
     win = bot.texts()[-1]
-    prize = (6 - opened) * 2
-    assert "Аня" in win and "БЕРЕЗА" in win and f"+{prize} калет" in win
+    prize = 6 - opened  # 1 per hidden letter
+    assert "Аня" in win and "БЕРЕЗА" in win and f"+{prize} кале" in win
     async with sessionmaker() as s:
         assert (await s.get(Member, (CHAT.id, ANNA.id))).balance == 10 + prize
         assert (await s.get(WheelGame, game.id)).winner_id == ANNA.id

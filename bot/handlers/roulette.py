@@ -20,7 +20,7 @@ from bot.context import AppContext
 from bot.db.models import MessageAuthor, RouletteRound
 from bot.filters import AllowedCallback
 from bot.handlers.games import alert_text, delete_quietly, run_background
-from bot.services import bank, community, roulette
+from bot.services import bank, community, games, roulette
 from bot.services.community import EconomyError, as_utc, money
 from bot.services.titles import ensure_active
 
@@ -121,7 +121,9 @@ def _result_text(
     for p in sorted(table, key=lambda p: p.won(rnd.result) - p.staked, reverse=True)[:MAX_PLAYERS_SHOWN]:
         net = p.won(rnd.result) - p.staked
         icon = "🎉" if net > 0 else "😮‍💨" if net == 0 else "💸"
-        lines.append(f"{icon} <b>{html.escape(p.user.display_name)}</b> {net:+d} ({_bets_text(p)})")
+        bets = _bets_text(p) if len(p.bets) > 1 else roulette.label(p.bets[0][0])
+        result = games.outcome(p.staked, p.won(rnd.result))
+        lines.append(f"{icon} <b>{html.escape(p.user.display_name)}</b>: {result} · {bets}")
     blocks = [f"🎯 Випало <b>{roulette.number_label(rnd.result)}</b>", "\n".join(lines + _more(len(table)))]
     won = sum(p.won(rnd.result) for p in table)
     totals = f"Ставок на {money(sum(p.staked for p in table), eco)}, виплачено {money(won, eco)}"

@@ -21,7 +21,7 @@ from bot.context import AppContext
 from bot.db.models import BlackjackRound, MessageAuthor
 from bot.filters import AllowedCallback
 from bot.handlers.games import alert_text, delete_quietly, run_background
-from bot.services import bank, blackjack, community
+from bot.services import bank, blackjack, community, games
 from bot.services.community import EconomyError, as_utc, money
 from bot.services.titles import ensure_active
 
@@ -129,7 +129,7 @@ def _result_text(rnd: BlackjackRound, table: list[blackjack.Player], change: int
             note = " · блекджек!"
         elif blackjack.total(p.hand.cards) > 21:
             note = " · перебір"
-        lines.append(f"{icon} {_name(p)} {f'{net:+d}' if net else '0'} · {_cards(p.hand.cards)}{note}")
+        lines.append(f"{icon} {_name(p)}: {games.outcome(p.hand.bet, won(p))} · {_cards(p.hand.cards)}{note}")
     dealer = f"🎩 Дилер: {_cards(rnd.dealer)}"
     if blackjack.is_blackjack(rnd.dealer):
         dealer += " · блекджек!"

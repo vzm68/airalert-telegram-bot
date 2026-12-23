@@ -138,15 +138,25 @@ max_days = 60
 
 [wheel]            # «Поле чудес»: /pole, admins add words with /addword
 enabled = true
-times = ["09:00", "11:00", "13:00", "15:00", "17:00", "19:00", "21:00"]  # a new word
-reveal_minutes = 20
+times = [          # a new word
+    "09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00",
+    "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00",
+]
+reveal_minutes = 10
 bump_messages = 20      # the board moves to the bottom after this many messages (0 = only with a new letter)
-reward_per_letter = 2   # per letter still hidden when guessed
+reward_per_letter = 1   # per letter still hidden when guessed
 quiet_from = "23:00"    # no letters open at night (guessing still works)
 quiet_to = "09:00"
 min_length = 5
 max_length = 7
 # max_attempts = 0      # wrong guesses per member per word; default = letters in the word, 0 = unlimited
+
+[box]              # a box with kalets from the bank, for whoever taps first; admins post an extra one with /box
+per_day = 2        # at random moments between start and end; 0 = off
+min = 1
+max = 7
+start = 09:00:00
+end = 23:00:00
 
 [discord]          # /discord and voice notifications; needs DISCORD_TOKEN in .env
 guild_id = 0       # server ID: Developer Mode -> right click on the server -> Copy Server ID

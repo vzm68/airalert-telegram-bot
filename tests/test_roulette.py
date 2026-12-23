@@ -103,7 +103,7 @@ async def test_shared_round(table, sessionmaker, monkeypatch):
     result = edits(bot)[-1]
     assert all(c.reply_markup for c in bot.calls if isinstance(c, EditMessageText))  # buttons never disappear
     assert "Випало <b>⚫️ 17</b>" in result
-    assert result.index("Богдан</b> +109") < result.index("Аня</b> -5")  # 3*36 + 2*3 - 5
+    assert result.index("ставка 5 → виплата 114 (<b>+109") < result.index("Аня</b>: <b>-5")  # 3*36 + 2*3 - 5
     assert [await balance_of(sessionmaker, u) for u in (ANNA, BOHDAN)] == [5, 119]
     assert sent_count(bot) == before + 1  # the whole round is one message
 
@@ -223,3 +223,19 @@ async def test_restricted_cannot_bet(table, sessionmaker):
     await bot.press(BOHDAN, as_sent(bot, call), button(call, "Чорне"))
     assert "опущений" in bot.calls[-1].text
     assert await balance_of(sessionmaker, BOHDAN) == 10
+
+
+def test_result_shows_the_payout():
+    from types import SimpleNamespace as Obj
+
+    from bot.config import AppConfig
+    from bot.handlers.roulette import _result_text
+
+    def player(name, *bets):
+        return roulette.Player(Obj(display_name=name), list(bets))
+
+    table = [player("Аня", ("d2", 1)), player("Богдан", ("d1", 9), ("d2", 9)), player("Віка", ("red", 5))]
+    text = _result_text(Obj(result=20), table, 0, [], Obj(config=AppConfig()))
+    assert "🎉 <b>Аня</b>: ставка 1 → виплата 3 (<b>+2</b>) · 13–24\n" in text
+    assert "🎉 <b>Богдан</b>: ставка 18 → виплата 27 (<b>+9</b>) · 1–12 — 9, 13–24 — 9\n" in text
+    assert "💸 <b>Віка</b>: <b>-5</b> · 🔴 Червоне" in text

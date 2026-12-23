@@ -105,7 +105,7 @@ async def test_shared_round(table, sessionmaker):
     await tick()  # nobody is left to wait for
     result = edits(bot)[-1]
     assert "9♦️ 7♣️ 8♠️ = <b>24</b> · перебір" in result
-    assert result.index("Аня</b> +10") < result.index("Богдан</b> +2")
+    assert result.index("ставка 10 → виплата 20 (<b>+10") < result.index("Богдан</b>: ставка 2 → виплата 4 (<b>+2")
     assert [await balance_of(sessionmaker, u) for u in (ANNA, BOHDAN)] == [20, 12]
     assert all(c.reply_markup for c in bot.calls if isinstance(c, EditMessageText))
     assert sent_count(bot) == before + 1  # the whole round is one message
@@ -158,7 +158,7 @@ async def test_bust_timeout_and_strangers(table, sessionmaker):
     await tick()
     await set_deadline(sessionmaker, -1)
     await tick()
-    assert "Аня</b> +1" in edits(bot)[-1] and await balance_of(sessionmaker, ANNA) == 10
+    assert "Аня</b>: ставка 1 → виплата 2 (<b>+1" in edits(bot)[-1] and await balance_of(sessionmaker, ANNA) == 10
 
 
 async def test_dealer_blackjack_ends_the_round_at_once(table, sessionmaker):
@@ -171,7 +171,7 @@ async def test_dealer_blackjack_ends_the_round_at_once(table, sessionmaker):
     stack("5S6HASKSADKC")
     await bot.press(ANNA, msg, button(call, "Роздати"))
     await tick()
-    assert "Богдан</b> 0" in edits(bot)[-1] and "Аня</b> -5" in edits(bot)[-1]
+    assert "Богдан</b>: ставка 5 → виплата 5 (<b>0" in edits(bot)[-1] and "Аня</b>: <b>-5" in edits(bot)[-1]
     assert [await balance_of(sessionmaker, u) for u in (ANNA, BOHDAN)] == [5, 10]
 
 

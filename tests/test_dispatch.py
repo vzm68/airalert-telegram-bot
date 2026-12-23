@@ -13,6 +13,7 @@ from bot.db.models import Member
 from bot.handlers import build_router
 from bot.handlers import games as games_handlers
 from bot.middlewares.stats import StatsMiddleware
+from bot.middlewares.words import WordsMiddleware
 from bot.notify import Notifier
 from bot.services import games as games_service
 from bot.services.http import Http
@@ -70,6 +71,7 @@ async def env(sessionmaker, app_config, monkeypatch):
     bot._app = app
     dp = Dispatcher(app=app)
     dp.message.outer_middleware(StatsMiddleware())
+    dp.message.outer_middleware(WordsMiddleware())
     dp.include_router(build_router())
     counter = iter(range(1, 10_000))
 

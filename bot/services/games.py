@@ -67,6 +67,12 @@ def check_bet(bet: int, min_bet: int, max_bet: int, eco: EconomyConfig) -> None:
         raise EconomyError(f"Ставка від {money(min_bet, eco)} до {money(max_bet, eco)}")
 
 
+def outcome(staked: int, won: int) -> str:
+    """The net alone looks like a wrong payout: a dozen pays x3, but the member is up by two bets."""
+    net = f"{won - staked:+d}" if won != staked else "0"
+    return f"ставка {staked} → виплата {won} (<b>{net}</b>)" if won else f"<b>{net}</b>"
+
+
 async def take_bet(
     session: AsyncSession, chat_id: int, user_id: int, bet: int, reason: str, eco: EconomyConfig
 ) -> Member:

@@ -15,7 +15,9 @@ from bot.db.models import DailyStat, DailyTitle, Member, User
 from bot.services.community import EconomyError
 
 # "Хто сніговик дня?", "хто тут сніговик дня", "Хто сьогодні сніговик дня ?"
-QUESTION_RE = re.compile(r"^\s*хто\s+(?:тут\s+|сьогодні\s+)?(?P<name>.+?)\s+дня\s*[?!.]*\s*$", re.IGNORECASE)
+QUESTION_RE = re.compile(
+    r"^\s*[хк]то\s+(?:(?:тут|здесь|сьогодні|сегодня)\s+)?(?P<name>.+?)\s+дня\s*[?!.]*\s*$", re.IGNORECASE
+)
 CLEAN_RE = re.compile(r"\s+")
 
 

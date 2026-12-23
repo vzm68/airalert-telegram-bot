@@ -45,7 +45,9 @@ def test_voice_events_cooldown_and_empty():
     assert ev.joined(7, "Оля", "A", [], muted=True) == "🔊 <b>Оля</b> заходить у «A» 🔇 без мікрофона"
     assert ev.joined(8, "Ліна", "A", [], muted=True, deafened=True).endswith("«A» 🎧 без звуку")
     assert ev.joined(1, "Вася", "Загальний", []) == "🔊 <b>Вася</b> заходить у «Загальний»"
-    assert ev.joined(2, "Петя", "Загальний", ["Вася"]).endswith("(там уже: Вася)")
+    assert ev.joined(2, "Петя", "Загальний", ["Вася", "<Оля>"]).endswith(
+        "у «Загальний»\n\nТам уже:\n• Вася\n• &lt;Оля&gt;"
+    )
     assert ev.left(1) is None  # someone is still there
     assert ev.left(0) == "🔇 У голосових Discord нікого не лишилось 🥺"
     clock.t += 60

@@ -285,11 +285,11 @@ class WheelConfig(BaseModel):
     """«Поле чудес»."""
 
     enabled: bool = True
-    times: list[dtime] = Field(default_factory=lambda: [dtime(h) for h in range(9, 22, 2)])  # new word
-    reveal_minutes: int = Field(default=20, ge=1)
+    times: list[dtime] = Field(default_factory=lambda: [dtime(h) for h in range(9, 23)])  # new word
+    reveal_minutes: int = Field(default=10, ge=1)  # a word of 7 letters fits into the hour
     # the board moves back to the bottom of the chat after this many messages; 0 = only with a new letter
     bump_messages: int = Field(default=20, ge=0)
-    reward_per_letter: int = Field(default=2, ge=0)  # per letter still hidden when guessed
+    reward_per_letter: int = Field(default=1, ge=0)  # per letter still hidden when guessed
     # no letters are opened at night (guessing still works); quiet_from > quiet_to = across midnight
     quiet_from: dtime = dtime(23, 0)
     quiet_to: dtime = dtime(9, 0)
@@ -297,6 +297,16 @@ class WheelConfig(BaseModel):
     max_length: int = Field(default=7, ge=3)
     # wrong guesses per member per word: None = as many as letters in the word, 0 = unlimited
     max_attempts: int | None = None
+
+
+class BoxConfig(BaseModel):
+    """A box with kalets from the bank, for whoever taps first."""
+
+    per_day: int = Field(default=2, ge=0)  # at random moments between start and end; 0 = off
+    min: int = Field(default=1, ge=1)
+    max: int = Field(default=7, ge=1)
+    start: dtime = dtime(9, 0)
+    end: dtime = dtime(23, 0)
 
 
 class DiscordConfig(BaseModel):
@@ -326,6 +336,7 @@ class AppConfig(BaseModel):
     daily_bonus: DailyBonusConfig = Field(default_factory=DailyBonusConfig)
     reminders: RemindersConfig = Field(default_factory=RemindersConfig)
     wheel: WheelConfig = Field(default_factory=WheelConfig)
+    box: BoxConfig = Field(default_factory=BoxConfig)
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
     places: list[Place] = Field(default_factory=list)
     cameras: list[Camera] = Field(default_factory=list)

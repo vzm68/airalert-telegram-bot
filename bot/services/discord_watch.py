@@ -101,7 +101,7 @@ class VoiceEvents:
         elif muted:
             text += " 🔇 без мікрофона"
         if others:
-            text += f" (там уже: {', '.join(html.escape(o) for o in others)})"
+            text += "\n\nТам уже:\n" + "\n".join(f"• {html.escape(o)}" for o in others)
         return text
 
     def left(self, in_voice_after: int) -> str | None:

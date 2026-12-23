@@ -20,6 +20,7 @@ from bot.digest import send_digest
 from bot.handlers import build_router
 from bot.handlers.bank import collect_debts, open_banks
 from bot.handlers.blackjack import blackjack_tick
+from bot.handlers.box import box_tick
 from bot.handlers.common import COMMANDS
 from bot.handlers.giveaway import finish_due_giveaways
 from bot.handlers.lottery import remind_lottery
@@ -34,6 +35,7 @@ from bot.jobs.rewards import draw_lotteries, pay_daily_rewards, settle_banks
 from bot.middlewares.retry import RetryAfterMiddleware
 from bot.middlewares.stats import StatsMiddleware
 from bot.middlewares.throttling import ThrottlingMiddleware
+from bot.middlewares.words import WordsMiddleware
 from bot.notify import Notifier
 from bot.services.discord_watch import DiscordBridge
 from bot.services.http import Http
@@ -110,6 +112,7 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
     sched.add_job(wheel_tick, "interval", seconds=30, args=[app], id="wheel_reveal")
     sched.add_job(roulette_tick, "interval", seconds=2, args=[app], id="roulette")
     sched.add_job(blackjack_tick, "interval", seconds=2, args=[app], id="blackjack")
+    sched.add_job(box_tick, "interval", seconds=20, args=[app], id="box")
     sched.add_job(collect_debts, "interval", seconds=15, args=[app], id="debts")
     sched.add_job(announce_missed_titles, "interval", seconds=30, args=[app], id="missed_titles")
     sched.add_job(heartbeat, "interval", seconds=30, id="heartbeat")
@@ -162,6 +165,7 @@ async def main() -> None:
 
     dp = Dispatcher(app=app)
     dp.message.outer_middleware(StatsMiddleware())
+    dp.message.outer_middleware(WordsMiddleware())
     dp.message.middleware(ThrottlingMiddleware())
     dp.include_router(build_router())
 

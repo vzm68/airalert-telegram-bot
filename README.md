@@ -15,7 +15,8 @@ A private Telegram bot for a group chat. It does the following:
   - Deposits: `/deposit 30`, `/withdraw [30]`, +10% a week paid from the bank every night on kalets that have stayed since the previous night. Savings are kept apart from the bank's money, so they can always be withdrawn.
 - 🎁 **Daily bonus** `/daily`: random 1–3 kalets once a day, +1 for each consecutive day (up to +7), extra +10 on day 7 and +50 on day 30 of a streak.
 - ⏰ **Reminders**: `/remind 30m зняти пральку`, `/remind 18:00 @user забрати посилку`, `/remind завтра 9:00 …`, `/remind 25.12 10:00 …`; as a reply it reminds about that message. `/reminders` lists and cancels.
-- 🎡 **Поле чудес**: every 2 hours from 09:00 to 21:00 a word appears with one letter open and a category hint; a new letter opens every 20 minutes (not at night). The first to write the word in the chat gets 2 kalets per letter still hidden. Each member has as many attempts as the word has letters. ~900 built-in words, admins add more with `/addword`. `/pole` shows the board.
+- 🎁 **Box**: twice a day at a random moment between 09:00 and 23:00; whoever taps first gets 1 to 7 kalets from the bank. Admins post an extra one with `/box`.
+- 🎡 **Поле чудес**: every hour from 09:00 to 22:00 a word appears with one letter open and a category hint; a new letter opens every 10 minutes (not at night). The first to write the word in the chat gets 1 kalet per letter still hidden. Each member has as many attempts as the word has letters. ~900 built-in words, admins add more with `/addword`. `/pole` shows the board.
 - 🎖 **Titles of the day**: «Хто сніговик дня?» or `/day сніговик` gives the title to a random active member until midnight. `/day` lists today's titles.
 - 🎁 **Giveaways**: `/random 1h Сюрстремінг` posts a message with a join button, and a random winner is picked when time is up.
 - ⭐️ **Reputation from reactions**: 👍 ❤️ 🔥 on someone's message gives the author +1, 👎 💩 gives −1. Every night the day's top 3 also get +10 / +5 / +3 and everyone else who wrote gets +1; silent members lose 1, then 2, then 3… for each silent day in a row (at most 5 a day). Reputation gives a title (`/titles`). Below 0 the title is «опущений», and that member is locked out of games, the shop, transfers, giveaways, daily rewards and voting.
@@ -66,6 +67,8 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 `/menu` opens everything below with buttons, edited in one message. The "/" list in Telegram shows only the most used commands.
 
 `/weather` `/currency` `/crypto [SYMBOL]` `/alerts` `/power` `/outages` `/sensors` `/cam [id]` `/camv [id]` `/help`
+Plain words work like commands when a message has nothing else: `баланс`, `рейтинг`, `топ чату`, `топ дня`, `багаті`, `статистика`/`стата`, `рулетка`, `21`, `слот`, `банк` (see `bot/middlewares/words.py`).
+
 Group only: `/stats` (yours, or someone else's when sent as a reply), `/top [день|тиждень|місяць|все]`, `/chatstats`, `/balance`, `/pay`, `/rich`, `/rep`, `/shop`, `/slot N`, `/duel @user N`, `/lottery [N]`, `/roulette`, `/bet 17 5`, `/blackjack`, `/bank`, `/loan 30`, `/repay`, `/deposit 30`, `/withdraw [30]`, `/random [15m|2h|1d] [x3] prize`.
 Admins only: `/system` `/digest` (preview) `/camcheck` `/chatid` `/give` (add or remove kalets), `/additem price [xqty] title`, `/delitem id`, `/purchases`.
 
