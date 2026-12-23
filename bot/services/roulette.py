@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import EconomyConfig, RouletteConfig
 from bot.db.models import RouletteBet, RouletteRound, User
+from bot.services import bank
 from bot.services.community import EconomyError, as_utc, change_balance, money
 from bot.services.games import take_bet
 
@@ -202,15 +203,17 @@ async def take_back(session: AsyncSession, rnd: RouletteRound, user_id: int, now
     return total
 
 
-async def settle(session: AsyncSession, rnd: RouletteRound, eco: EconomyConfig) -> list[Player]:
-    """Close the round, spin if there are bets and pay the winners."""
+async def settle(session: AsyncSession, rnd: RouletteRound, eco: EconomyConfig) -> tuple[list[Player], int]:
+    """Close the round, spin if there are bets, pay the winners; returns the table and the change of the bank."""
+    change = 0
     table = await players(session, rnd.id)
     rnd.finished = True
     if table:
         rnd.result = spin()
+        change = await bank.settle_game(session, rnd.chat_id, sum(p.won(rnd.result) - p.staked for p in table))
         for p in table:
             if won := p.won(rnd.result):
                 await change_balance(
                     session, rnd.chat_id, p.user.id, won, "roulette_win", start_balance=eco.start_balance
                 )
-    return table
+    return table, change

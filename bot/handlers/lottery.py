@@ -52,7 +52,7 @@ async def panel_text(app: AppContext, chat_id: int, day: date, heading: str = ""
     draw = eco.rewards_time.strftime("%H:%M")
     lines = [f"{heading or '🎟 <b>Лотерея дня</b>'} · розіграш о {draw}", ""]
     if state.entries:
-        lines.append(f"Банк: <b>{money(state.pot, eco)}</b>")
+        lines.append(f"Призовий фонд: <b>{money(state.pot, eco)}</b>")
         for uid, tickets in sorted(state.entries, key=lambda x: -x[1])[:MAX_NAMES]:
             name = html.escape(users[uid].display_name if users[uid] else str(uid))
             lines.append(f"👤 {name} — {tickets} квит. (шанс {tickets / state.tickets:.0%})")
@@ -62,7 +62,7 @@ async def panel_text(app: AppContext, chat_id: int, day: date, heading: str = ""
             lines += ["", "🙋 Потрібен хоча б ще один гравець, інакше гроші просто повернуться"]
     else:
         lines.append("Квитків ще ніхто не купив. Будь першим!")
-    lines += ["", f"Квиток — {money(cfg.ticket_price, eco)}. Переможець забирає {100 - int(cfg.fee * 100)}% банку"]
+    lines += ["", f"Квиток — {money(cfg.ticket_price, eco)}. Переможець забирає {100 - int(cfg.fee * 100)}% фонду"]
     return "\n".join(lines)
 
 

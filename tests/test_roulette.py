@@ -2,7 +2,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from aiogram.methods import DeleteMessage, EditMessageText, SendMessage
+from aiogram.methods import DeleteMessage, EditMessageReplyMarkup, EditMessageText, SendMessage
 from sqlalchemy import select
 
 from bot.config import RouletteConfig
@@ -188,6 +188,28 @@ async def test_new_round_far_from_the_table_is_a_new_message(table, sessionmaker
     before = sent_count(bot)
     await bot.press(ANNA, old, data)
     assert sent_count(bot) == before + 1
+    markup = next(c.reply_markup for c in reversed(bot.calls) if isinstance(c, EditMessageReplyMarkup))
+    assert [b.text for row in markup.inline_keyboard for b in row] == ["✖️ Закрити"]  # the old result can go
+
+
+async def test_close_deletes_only_a_finished_table(table, sessionmaker):
+    bot, say, tick = table
+    await say(ANNA, "/roulette")
+    msg = as_sent(bot, last_sent(bot))
+    await time_is_up(sessionmaker)
+    await tick()
+    result = bot.calls[-1]
+
+    def deleted():
+        return [c.message_id for c in bot.calls if isinstance(c, DeleteMessage)].count(msg.message_id)
+
+    await bot.press(ANNA, msg, button(result, "Новий раунд"))  # the same message is a live table now
+    await bot.press(BOHDAN, msg, button(result, "Закрити"))  # a tap that came too late
+    assert "новий раунд" in bot.calls[-1].text and deleted() == 0
+    await time_is_up(sessionmaker)
+    await tick()
+    await bot.press(BOHDAN, msg, button(bot.calls[-1], "Закрити"))
+    assert deleted() == 1
 
 
 async def test_restricted_cannot_bet(table, sessionmaker):

@@ -16,7 +16,7 @@ from bot.filters import AllowedCallback, IsAdmin
 from bot.services import community, shop
 from bot.services.community import EconomyError, money
 from bot.services.titles import ensure_active, is_restricted
-from bot.utils import mention
+from bot.utils import mention, tg_name
 
 router = Router(name="shop")
 router.callback_query.filter(AllowedCallback())
@@ -97,7 +97,7 @@ async def shop_ask(callback: CallbackQuery, callback_data: ShopCb, app: AppConte
         ]
     )
     await callback.message.answer(
-        f"🛒 {mention(user.id, user.full_name)}, купити «{html.escape(item.title)}» за {money(item.price, eco)}?\n"
+        f"🛒 {mention(user.id, tg_name(user))}, купити «{html.escape(item.title)}» за {money(item.price, eco)}?\n"
         f"На рахунку: {money(member.balance, eco)}",
         reply_markup=kb,
     )
@@ -125,7 +125,7 @@ async def shop_confirm(callback: CallbackQuery, callback_data: ShopCb, app: AppC
         await callback.answer(str(err), show_alert=True)
         await callback.message.delete()
         return
-    buyer = html.escape(callback.from_user.full_name)
+    buyer = html.escape(tg_name(callback.from_user))
     title = html.escape(purchase.item.title)
     await callback.message.edit_text(
         f"🛍 <b>{buyer}</b> купує «{title}» за {money(purchase.price, eco)}!\nЗалишок: {money(member.balance, eco)}"

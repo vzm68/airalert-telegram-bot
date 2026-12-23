@@ -8,20 +8,21 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, TelegramObject
 
 from bot.services import community
+from bot.services.spam import SpamGuard
 
 log = logging.getLogger(__name__)
 
 # content that counts as "a message"; service events (joins, pins, title changes...) don't
 COUNTED = (
     "text", "caption", "photo", "video", "video_note", "voice",
-    "audio", "document", "poll", "location", "contact", "story",
+    "audio", "document", "poll", "location", "contact", "story", "animation",
 )  # fmt: skip
-# easy to spam, so never counted (a GIF also carries `document`, so it must be excluded explicitly);
-# `dice` = 🎲 🎯 🎰 sent by a member
-NOT_COUNTED = ("sticker", "animation", "dice")
+# easy to spam, so never counted; `dice` = 🎲 🎯 🎰 sent by a member. GIFs do count, see services/spam.py
+NOT_COUNTED = ("sticker", "dice")
 # keycap emoji (1️⃣ #️⃣) contain a plain digit; drop them before looking for real words
 KEYCAP_RE = re.compile("[0-9#*]\ufe0f?\u20e3")
 
@@ -52,6 +53,9 @@ def is_tracked(message: Message, chats: list[int]) -> bool:
 
 
 class StatsMiddleware(BaseMiddleware):
+    def __init__(self) -> None:
+        self._guard = SpamGuard()
+
     async def __call__(
         self,
         handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
@@ -60,7 +64,11 @@ class StatsMiddleware(BaseMiddleware):
     ) -> Any:
         app = data.get("app")
         if app is not None and isinstance(event, Message) and is_tracked(event, app.settings.chats):
+            cfg, warn = app.config.antispam, False
             try:
+                count = is_counted(event)
+                if count:
+                    count, warn = self._guard.check(event, cfg)
                 local = event.date.astimezone(app.config.tz)
                 async with app.sessionmaker() as session:
                     await community.record_message(
@@ -70,10 +78,18 @@ class StatsMiddleware(BaseMiddleware):
                         message_id=event.message_id,
                         sent_at=event.date,
                         day=local.date(),
-                        count=is_counted(event),
+                        count=count,
                         start_balance=app.config.economy.start_balance,
                     )
                     await session.commit()
             except Exception:  # stats must never break message handling
                 log.exception("Failed to record message stats")
+            if warn:
+                try:
+                    await event.reply(
+                        "🛑 Досить спамити гіфками й короткими повідомленнями! "
+                        f"Наступні {cfg.ignore_minutes} хв твої повідомлення не рахуються"
+                    )
+                except TelegramAPIError as err:
+                    log.warning("Can't warn about spam in %s: %s", event.chat.id, err)
         return await handler(event, data)

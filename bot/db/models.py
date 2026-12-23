@@ -12,6 +12,8 @@ from typing import Any
 from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from bot.utils import visible_name
+
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
@@ -68,8 +70,7 @@ class User(Base):
 
     @property
     def display_name(self) -> str:
-        name = " ".join(p for p in (self.first_name, self.last_name) if p).strip()
-        return name or (f"@{self.username}" if self.username else str(self.id))
+        return visible_name(self.id, self.username, self.first_name, self.last_name)
 
 
 class Member(Base):
@@ -297,3 +298,67 @@ class RouletteBet(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     spot: Mapped[str] = mapped_column(String(8))  # "red", "d1", "17"...
     amount: Mapped[int] = mapped_column(Integer)
+
+
+class BlackjackRound(Base):
+    """One deal at the shared blackjack table."""
+
+    __tablename__ = "blackjack_rounds"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    opener_id: Mapped[int] = mapped_column(BigInteger)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    phase: Mapped[str] = mapped_column(String(8), index=True)  # betting | playing | done
+    closes_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # end of the current phase
+    deck: Mapped[str] = mapped_column(String(104))  # cards left, two characters each: "ASTH..."
+    dealer: Mapped[str] = mapped_column(String(104))
+
+
+class BlackjackHand(Base):
+    __tablename__ = "blackjack_hands"
+    __table_args__ = (UniqueConstraint("round_id", "user_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    round_id: Mapped[int] = mapped_column(ForeignKey("blackjack_rounds.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    bet: Mapped[int] = mapped_column(Integer)
+    cards: Mapped[str] = mapped_column(String(104))
+    standing: Mapped[bool] = mapped_column(Boolean, default=False)  # nothing more to decide
+
+
+# ------------------------------------------------------------------ bank
+
+
+class Bank(Base):
+    """Kalets lost in games, fees and shop spending; loans are given from here."""
+
+    __tablename__ = "banks"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    balance: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Loan(Base):
+    __tablename__ = "loans"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
+    amount: Mapped[int] = mapped_column(Integer)
+    debt: Mapped[int] = mapped_column(Integer)  # amount + interest
+    taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    repaid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Deposit(Base):
+    """A member's savings. They are kept apart from the bank's own money, so they can always be withdrawn."""
+
+    __tablename__ = "deposits"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), primary_key=True, autoincrement=False)
+    amount: Mapped[int] = mapped_column(Integer, default=0)
+    bearing: Mapped[int] = mapped_column(Integer, default=0)  # the part that has been here since the last night
+    accrued: Mapped[int] = mapped_column(Integer, default=0)  # interest not paid yet, in 1/1000
+    earned: Mapped[int] = mapped_column(Integer, default=0)  # all interest ever paid

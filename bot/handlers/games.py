@@ -21,10 +21,10 @@ from aiogram.types import User as TgUser
 from bot.context import AppContext
 from bot.filters import AllowedCallback
 from bot.handlers.community import resolve_target
-from bot.services import community, games
+from bot.services import bank, community, games
 from bot.services.community import EconomyError, currency_name, money
 from bot.services.titles import ensure_active
-from bot.utils import mention
+from bot.utils import mention, tg_name, visible_name
 
 log = logging.getLogger(__name__)
 router = Router(name="games")
@@ -126,6 +126,7 @@ async def _slot_spin(p: SlotPanel, app: AppContext) -> bool:
             member = await community.change_balance(
                 session, p.chat_id, p.user_id, win, "slot_win", start_balance=eco.start_balance
             )
+        await bank.settle_game(session, p.chat_id, win - p.bet)
         p.balance = member.balance
         await session.commit()
     p.spins += 1
@@ -191,11 +192,15 @@ async def _slot_watch(bot: Bot, p: SlotPanel, app: AppContext) -> None:
                 await _slot_close(bot, p, app)
 
 
+def panel_name(user: TgUser) -> str:
+    return visible_name(user.id, user.username, user.first_name)
+
+
 async def open_slot(bot: Bot, app: AppContext, chat_id: int, user: TgUser, bet: int | None) -> None:
     """Send the member's panel; with a bet it is spun once at once. Raises EconomyError."""
     eco, cfg = app.config.economy, app.config.games.slot
     old = SLOTS.get((chat_id, user.id))
-    panel = SlotPanel(chat_id, user.id, user.first_name, cfg.min_bet if bet is None else bet)
+    panel = SlotPanel(chat_id, user.id, panel_name(user), cfg.min_bet if bet is None else bet)
     jackpot = False
     games.check_bet(panel.bet, cfg.min_bet, cfg.max_bet, eco)
     async with app.sessionmaker() as session:
@@ -238,7 +243,7 @@ async def slot_button(callback: CallbackQuery, callback_data: SlotCb, app: AppCo
         return
     panel = SLOTS.get((msg.chat.id, user.id))
     if panel is None:  # the bot was restarted: pick the panel up again
-        panel = SlotPanel(msg.chat.id, user.id, user.first_name, callback_data.bet, msg.message_id)
+        panel = SlotPanel(msg.chat.id, user.id, panel_name(user), callback_data.bet, msg.message_id)
         SLOTS[panel.key] = panel
         run_background(_slot_watch(callback.bot, panel, app))
         async with app.sessionmaker() as session:
@@ -340,10 +345,10 @@ async def duel_cmd(message: Message, command: CommandObject, app: AppContext) ->
         await message.reply(f"❌ {err}")
         return
 
-    duel = Duel(uuid.uuid4().hex[:12], message.chat.id, user.id, user.full_name, target[0],
+    duel = Duel(uuid.uuid4().hex[:12], message.chat.id, user.id, tg_name(user), target[0],
                 html.unescape(target[1]), bet, time.monotonic())  # fmt: skip
     DUELS[duel.id] = duel
-    prize, burned = games.duel_payout(bet, cfg.fee)
+    prize, fee = games.duel_payout(bet, cfg.fee)
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -355,9 +360,9 @@ async def duel_cmd(message: Message, command: CommandObject, app: AppContext) ->
         ]
     )
     sent = await message.answer(
-        f"⚔️ {mention(user.id, user.full_name)} викликає {mention(target[0], duel.target_name)} на дуель!\n"
+        f"⚔️ {mention(user.id, tg_name(user))} викликає {mention(target[0], duel.target_name)} на дуель!\n"
         f"Ставка: <b>{money(bet, eco)}</b> з кожного. Переможець забирає <b>{money(prize, eco)}</b>"
-        + (f" ({burned} згорає)" if burned else "")
+        + (f" ({fee} іде в банк 🏦)" if fee else "")
         + f"\n⏳ {cfg.timeout_seconds // 60} хв на відповідь",
         reply_markup=kb,
     )
@@ -393,7 +398,7 @@ async def duel_answer(callback: CallbackQuery, callback_data: DuelCb, app: AppCo
             return
         DUELS.pop(duel.id, None)
         who = "скасував(ла) виклик" if uid == duel.challenger_id else "відмовляється від дуелі"
-        await callback.message.edit_text(f"🏳️ {html.escape(callback.from_user.full_name)} {who}")
+        await callback.message.edit_text(f"🏳️ {html.escape(tg_name(callback.from_user))} {who}")
         await callback.answer()
         return
     if uid != duel.target_id:
@@ -408,7 +413,7 @@ async def duel_answer(callback: CallbackQuery, callback_data: DuelCb, app: AppCo
     rounds = games.duel_rolls()
     da, db = rounds[-1]
     winner_id = None if da == db else duel.challenger_id if da > db else duel.target_id
-    prize, burned = games.duel_payout(duel.bet, cfg.fee)
+    prize, fee = games.duel_payout(duel.bet, cfg.fee)
     balance = 0
     # everything is settled in one transaction before the show, so a Telegram failure can't lose money
     try:
@@ -429,6 +434,7 @@ async def duel_answer(callback: CallbackQuery, callback_data: DuelCb, app: AppCo
                     start_balance=eco.start_balance, counterparty_id=loser_id,
                 )  # fmt: skip
                 balance = member.balance
+                await bank.deposit(session, duel.chat_id, fee)
             await session.commit()
     except EconomyError as err:
         await callback.message.edit_text(f"❌ Дуель скасовано: {html.escape(str(err))}")
@@ -452,7 +458,7 @@ async def duel_answer(callback: CallbackQuery, callback_data: DuelCb, app: AppCo
         wname = duel.challenger_name if winner_id == duel.challenger_id else duel.target_name
         text += (
             f"🏆 {mention(winner_id, wname)} перемагає і забирає <b>{money(prize, eco)}</b>!\n"
-            f"Баланс: {money(balance, eco)}" + (f" · 🔥 згоріло {burned}" if burned else "")
+            f"Баланс: {money(balance, eco)}" + (f" · 🏦 у банк {fee}" if fee else "")
         )
     try:
         await callback.message.edit_text(text)

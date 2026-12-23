@@ -46,6 +46,11 @@ async def test_app_wiring(sessionmaker, app_config):
         "wheel_6",
         "wheel_reveal",
         "roulette",
+        "blackjack",
+        "bank",
+        "bank_catchup",
+        "debts",
+        "missed_titles",
         "heartbeat",
     }
     assert set(dp.resolve_used_update_types()) == {"message", "message_reaction", "callback_query"}

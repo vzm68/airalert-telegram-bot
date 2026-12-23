@@ -34,10 +34,11 @@ def reaction_value(reactions: list, cfg: ReputationConfig) -> int:
     return 0
 
 
-ANNOUNCE_COOLDOWN = 600  # seconds between ordinary title announcements for the same member
-REPEAT_COOLDOWN = 60  # the very same announcement is not repeated within this window
-# (chat, user) -> (when, announced title)
-_last_announce: dict[tuple[int, int], tuple[float, str]] = {}
+ANNOUNCE_COOLDOWN = 600  # seconds between title announcements for the same member
+# (chat, user) -> (when, announced title, reputation at that moment)
+_last_announce: dict[tuple[int, int], tuple[float, str, int]] = {}
+_last_restriction: dict[tuple[int, int], float] = {}  # when crossing the "restricted" border was last told
+_missed: set[tuple[int, int]] = set()  # changes held back by the cooldown, see announce_missed_titles
 
 
 @router.message_reaction()
@@ -75,15 +76,46 @@ async def announce_title_change(app: AppContext, bot: Bot, chat_id: int, user_id
         return
     key = (chat_id, user_id)
     now = monotime.monotonic()
-    last_at, last_title = _last_announce.get(key, (-ANNOUNCE_COOLDOWN, ""))
-    if now - last_at < REPEAT_COOLDOWN and last_title == new_title:
+    # Toggling a reaction on a border must not spam, so changes within the cooldown wait for its end.
+    # Becoming (or ceasing to be) restricted changes what a member may do: it waits only for its own kind.
+    if is_restricted(new) != is_restricted(old):
+        last_at = _last_restriction.get(key, float("-inf"))
+    else:
+        last_at = _last_announce[key][0] if key in _last_announce else float("-inf")
+    if now - last_at < ANNOUNCE_COOLDOWN:
+        _missed.add(key)
         return
-    # becoming (or ceasing to be) restricted changes what a member may do, so it is always announced;
-    # ordinary promotions/demotions are rate-limited, so toggling a reaction on a border doesn't spam
-    restriction_changed = is_restricted(new) != is_restricted(old)
-    if not restriction_changed and now - last_at < ANNOUNCE_COOLDOWN:
-        return
-    _last_announce[key] = (now, new_title)
+    await _announce(app, bot, chat_id, user_id, old, new)
+
+
+async def announce_missed_titles(app: AppContext) -> None:
+    """Once the cooldown is over, tell the final title if it differs from the last announced one."""
+    now = monotime.monotonic()
+    for key in list(_missed):
+        last_at, last_title, last_reputation = _last_announce[key]
+        if now - last_at < ANNOUNCE_COOLDOWN:
+            continue
+        _missed.discard(key)
+        async with app.sessionmaker() as session:
+            reputation = await reputation_of(session, *key)
+        if title_for(reputation, app.config.reputation) != last_title:
+            await _announce(app, app.bot, *key, last_reputation, reputation)
+
+
+def title_shown(app: AppContext, chat_id: int, user_id: int, reputation: int) -> None:
+    """The nightly summary has already told the chat about this title."""
+    if last := _last_announce.get((chat_id, user_id)):
+        title = title_for(reputation, app.config.reputation)
+        _last_announce[chat_id, user_id] = (last[0], title, reputation)
+
+
+async def _announce(app: AppContext, bot: Bot, chat_id: int, user_id: int, old: int, new: int) -> None:
+    cfg = app.config.reputation
+    new_title = title_for(new, cfg)
+    _last_announce[chat_id, user_id] = (monotime.monotonic(), new_title, new)
+    _missed.discard((chat_id, user_id))
+    if is_restricted(new) != is_restricted(old):
+        _last_restriction[chat_id, user_id] = monotime.monotonic()
     async with app.sessionmaker() as session:
         user = await session.get(User, user_id)
     name = html.escape(user.display_name if user else str(user_id))

@@ -18,7 +18,7 @@ def test_title_boundaries():
     expected = {
         -1: "опущений", 0: "забродівший", 1: "каловічок", 5: "каловічок", 6: "проходимець", 10: "проходимець",
         11: "підручний", 19: "підручний", 20: "порядочний", 50: "порядочний", 51: "активіст", 100: "активіст",
-        101: "смотрящій", 150: "смотрящій", 151: "говядина", 10_000: "говядина",
+        101: "говядина", 150: "говядина", 151: "смотрящій", 10_000: "смотрящій",
     }  # fmt: skip
     assert {rep: title_for(rep, CFG) for rep in expected} == expected
 
@@ -87,11 +87,13 @@ async def test_daily_rewards_skip_restricted(sessionmaker):
         (await s.get(Member, (CHAT_ID, 1))).reputation = -5
         await s.commit()
 
-    app = rewards_app(sessionmaker, [])
+    sent = []
+    app = rewards_app(sessionmaker, sent)
     await pay_daily_rewards(app, DAY)
+    assert "🚫 Опущений, хто писав (1): ⭐️ +1" in sent[0][1] and "✍️" not in sent[0][1]
     async with sessionmaker() as s:
         balances = {u: (await s.get(Member, (CHAT_ID, u))).balance for u in (1, 2, 3, 4)}
-    assert balances == {1: 10, 2: 20, 3: 15, 4: 12}
+    assert balances == {1: 10, 2: 20, 3: 15, 4: 13}
 
 
 async def test_restriction_is_announced_despite_cooldown(env, sessionmaker):  # noqa: F811
@@ -110,3 +112,86 @@ async def test_restriction_is_announced_despite_cooldown(env, sessionmaker):  # 
     await react(ANNA, m1, "👎")  # -1 -> -2: same title, silent
     restricted = [t for t in bot.texts() if "тепер «опущений»" in t]
     assert len(restricted) == 1
+
+
+async def test_missed_demotion_is_announced_later(env, sessionmaker, monkeypatch):  # noqa: F811
+    """Real case: 10 -> 11 (announced), then a series of 👎 within the cooldown must not be lost."""
+    from bot.handlers import reactions
+    from tests.test_dispatch import env_app
+
+    bot, say, react = env
+    app = env_app(bot)
+    clock = [1000.0]
+    monkeypatch.setattr(reactions.monotime, "monotonic", lambda: clock[0])
+    posts = [await say(BOHDAN, str(i)) for i in range(8)]
+    async with sessionmaker() as s:
+        (await s.get(Member, (CHAT.id, BOHDAN.id))).reputation = 10
+        await s.commit()
+
+    await react(ANNA, posts[0], "🔥")
+    assert "отримує титул «підручний»" in bot.texts()[-1]
+    calls = len(bot.calls)
+    for m in posts[1:7]:
+        await react(ANNA, m, "👎")  # 11 -> 5, through two titles
+    clock[0] += 300
+    await reactions.announce_missed_titles(app)
+    assert len(bot.calls) == calls  # still quiet
+
+    clock[0] += 301
+    await reactions.announce_missed_titles(app)
+    await reactions.announce_missed_titles(app)
+    assert len(bot.calls) == calls + 1  # one summary for the whole series
+    assert "понижено до «каловічок» (+5)" in bot.texts()[-1]
+
+    # there and back again within the cooldown: the chat already knows the right title
+    await react(ANNA, posts[7], "🔥")  # 6: проходимець
+    await react(ANNA, posts[7], None)  # 5 again
+    clock[0] += 601
+    await reactions.announce_missed_titles(app)
+    assert len(bot.calls) == calls + 1
+
+    # the nightly summary has already told about the new title
+    clock[0] += 1
+    await react(ANNA, posts[7], "🔥")  # announced: проходимець
+    await react(ANNA, posts[7], None)  # missed: каловічок
+    reactions.title_shown(app, CHAT.id, BOHDAN.id, 5)
+    calls = len(bot.calls)
+    clock[0] += 601
+    await reactions.announce_missed_titles(app)
+    assert len(bot.calls) == calls
+
+
+async def test_toggling_restriction_does_not_spam(env, sessionmaker, monkeypatch):  # noqa: F811
+    """Real case: one member adds and removes a reaction on someone with 0 reputation."""
+    from bot.handlers import reactions
+    from tests.test_dispatch import env_app
+
+    bot, say, react = env
+    app = env_app(bot)
+    clock = [1000.0]
+    monkeypatch.setattr(reactions.monotime, "monotonic", lambda: clock[0])
+    m = await say(BOHDAN, "привіт")
+    calls = len(bot.calls)
+    for _ in range(5):
+        await react(ANNA, m, "👎")
+        clock[0] += 2
+        await react(ANNA, m, None)
+        clock[0] += 2
+    assert len(bot.calls) == calls + 1 and "тепер «опущений»" in bot.texts()[-1]
+
+    clock[0] += 601
+    await reactions.announce_missed_titles(app)
+    assert len(bot.calls) == calls + 2 and "більше не «опущений»" in bot.texts()[-1]
+    clock[0] += 601
+    await reactions.announce_missed_titles(app)
+    assert len(bot.calls) == calls + 2
+
+
+def test_invisible_names_are_replaced():
+    from bot.utils import visible_name
+
+    assert visible_name(1, "musa", "\ufe0e") == "@musa"
+    assert visible_name(1, None, "\u3164", "\u200b") == "1"
+    assert visible_name(1, "kraizz", "🌹") == "🌹"
+    assert visible_name(1, "x", "Ⴀⵔⵔ", None) == "Ⴀⵔⵔ"
+    assert visible_name(1, "x", "Оля", "К") == "Оля К"

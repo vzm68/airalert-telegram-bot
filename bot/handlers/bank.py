@@ -1,0 +1,291 @@
+"""/bank: the group's bank with buttons, /loan N, /repay, /deposit N, /withdraw and automatic debt collection."""
+
+from __future__ import annotations
+
+import html
+import logging
+import time
+from datetime import datetime
+
+from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandObject
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import User as TgUser
+
+from bot.context import AppContext
+from bot.db.models import User
+from bot.filters import AllowedCallback
+from bot.handlers.games import alert_text, delete_quietly, first_int
+from bot.services import bank, community
+from bot.services.community import EconomyError, money
+from bot.services.titles import ensure_active
+
+log = logging.getLogger(__name__)
+router = Router(name="bank")
+router.callback_query.filter(AllowedCallback())
+group_only = F.chat.type.in_({"group", "supergroup"})
+
+CONFIRM_SECONDS = 30
+MAX_DEBTORS = 15
+_asked: dict[tuple[int, int], tuple[int, float]] = {}  # (chat, user) -> (amount, when): a loan needs a second tap
+
+
+class BankCb(CallbackData, prefix="bank"):
+    action: str  # loan | repay | deposit | withdraw | mine | close
+    amount: int = 0
+
+
+# ------------------------------------------------------------------ panel
+
+
+async def panel(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    cfg, eco = app.config.bank, app.config.economy
+    async with app.sessionmaker() as session:
+        available = await bank.balance(session, chat_id)
+        loans = await bank.active_loans(session, chat_id)
+        names = {x.user_id: (await session.get(User, x.user_id)).display_name for x in loans[:MAX_DEBTORS]}
+        saved = await bank.total_savings(session, chat_id)
+    blocks = [
+        f"🏦 <b>Банк чату</b>\n\nУ касі: <b>{money(available, eco)}</b>"
+        + (f"\nНа депозитах учасників: <b>{saved}</b>" if saved else ""),
+        "Сюди йде все, що програно в іграх, комісії та покупки в магазині. Звідси платяться виграші",
+        f"💸 <b>Позика</b> на {cfg.loan_days} дн. з комісією {cfg.interest:.0%}. Борг забереться сам, "
+        f"щойно на балансі вистачить на нього і ще {cfg.reserve:.0%} запасу. З боргом не можна робити перекази"
+        + (f", за прострочення −{cfg.overdue_penalty} репутації щодня" if cfg.overdue_penalty else ""),
+        f"📥 <b>Депозит</b>: +{cfg.deposit_weekly:.0%} за тиждень, забрати можна будь-коли",
+    ]
+    if loans:
+        today, lines = datetime.now(app.config.tz).date(), []
+        for x in loans[:MAX_DEBTORS]:
+            due = bank.due_day(x, cfg, app.config.tz)
+            when = f"⏰ прострочено з {due:%d.%m}" if today > due else f"до {due:%d.%m}"
+            lines.append(f"• {html.escape(names[x.user_id])} — {x.debt}, {when}")
+        if len(loans) > MAX_DEBTORS:
+            lines.append(f"…і ще {len(loans) - MAX_DEBTORS}")
+        blocks.append("📒 <b>Боржники</b>\n" + "\n".join(lines))
+    amounts = [a for a in cfg.amounts if a <= bank.loanable(available, cfg)]
+    if amounts:
+        blocks.append("Будь-яка сума: <code>/loan 30</code>, <code>/deposit 30</code>, <code>/withdraw 30</code>")
+    else:
+        blocks.append("Поки що позичати майже нічого: чекаємо, доки хтось програє 😏")
+
+    def button(text: str, action: str, amount: int = 0) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=text, callback_data=BankCb(action=action, amount=amount).pack())
+
+    rows = [[button(f"💸 {a}", "loan", a) for a in amounts]] if amounts else []
+    rows.append([button(f"📥 {a}", "deposit", a) for a in cfg.amounts])
+    rows.append([button("👤 Мій рахунок", "mine"), button("📤 Зняти депозит", "withdraw")])
+    rows.append([button("✅ Повернути борг", "repay"), button("✖️ Закрити", "close")])
+    return "\n\n".join(blocks), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def show_bank(bot: Bot, app: AppContext, chat_id: int) -> None:
+    text, kb = await panel(app, chat_id)
+    await bot.send_message(chat_id, text, reply_markup=kb)
+
+
+@router.message(Command("bank"), group_only, flags={"throttle": 3})
+async def bank_cmd(message: Message, app: AppContext) -> None:
+    await show_bank(message.bot, app, message.chat.id)
+    await delete_quietly(message)
+
+
+# ------------------------------------------------------------------ loans
+
+
+async def _borrow(app: AppContext, chat_id: int, user: TgUser, amount: int) -> str:
+    cfg, eco = app.config.bank, app.config.economy
+    async with app.sessionmaker() as session:
+        await community.touch_user(session, user)
+        await ensure_active(session, chat_id, user.id, app.config.reputation)
+        loan, member = await bank.borrow(session, chat_id, user.id, amount, cfg, eco)
+        await session.commit()
+    return (
+        f"💸 Позика {money(amount, eco)} твоя, баланс {member.balance}. "
+        f"Повернути {loan.debt} до {bank.due_day(loan, cfg, app.config.tz):%d.%m}, "
+        f"борг забереться сам при балансі від {bank.collect_from(loan.amount, loan.debt, cfg)}"
+    )
+
+
+async def _repay(app: AppContext, chat_id: int, user_id: int) -> str:
+    eco = app.config.economy
+    async with app.sessionmaker() as session:
+        loan, member = await bank.repay(session, chat_id, user_id, eco)
+        await session.commit()
+    return f"✅ Борг {money(loan.debt, eco)} повернуто. Баланс: {member.balance}"
+
+
+@router.message(Command("loan", "borrow"), group_only)
+async def loan_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
+    amount = first_int(command.args)
+    if amount is None:
+        await message.reply("Формат: <code>/loan 30</code>. Скільки є в банку: /bank")
+        return
+    try:
+        await message.reply(await _borrow(app, message.chat.id, message.from_user, amount))
+    except EconomyError as err:
+        await message.reply(f"❌ {err}")
+
+
+@router.message(Command("repay"), group_only)
+async def repay_cmd(message: Message, app: AppContext) -> None:
+    async with app.sessionmaker() as session:
+        await community.touch_user(session, message.from_user)
+        await session.commit()
+    try:
+        await message.reply(await _repay(app, message.chat.id, message.from_user.id))
+    except EconomyError as err:
+        await message.reply(f"❌ {err}")
+
+
+# ------------------------------------------------------------------ deposits
+
+
+async def _save(app: AppContext, chat_id: int, user: TgUser, amount: int) -> str:
+    cfg, eco = app.config.bank, app.config.economy
+    async with app.sessionmaker() as session:
+        await community.touch_user(session, user)
+        await ensure_active(session, chat_id, user.id, app.config.reputation)
+        savings, member = await bank.save(session, chat_id, user.id, amount, cfg, eco)
+        await session.commit()
+    return f"📥 +{amount} на депозит, там {money(savings.amount, eco)}. Баланс: {member.balance}"
+
+
+async def _withdraw(app: AppContext, chat_id: int, user: TgUser, amount: int | None) -> str:
+    """Restricted members can do it too: these are their own kalets."""
+    eco = app.config.economy
+    async with app.sessionmaker() as session:
+        await community.touch_user(session, user)
+        taken, savings, member = await bank.withdraw(session, chat_id, user.id, amount, eco)
+        await session.commit()
+    return f"📤 Знято {money(taken, eco)}, на депозиті {savings.amount}. Баланс: {member.balance}"
+
+
+async def _my_account(app: AppContext, chat_id: int, user: TgUser) -> str:
+    """Plain text for an alert, up to 200 characters."""
+    cfg, eco = app.config.bank, app.config.economy
+    async with app.sessionmaker() as session:
+        await community.touch_user(session, user)
+        member = await community.ensure_member(session, chat_id, user.id, eco.start_balance)
+        loan = await bank.active_loan(session, chat_id, user.id)
+        savings = await bank.savings_of(session, chat_id, user.id)
+        await session.commit()
+    lines = [f"💰 Баланс: {member.balance}"]
+    if savings:
+        lines.append(f"📥 Депозит: {savings.amount} (зароблено {savings.earned})")
+    if loan:
+        lines.append(f"🏦 Борг: {loan.debt} до {bank.due_day(loan, cfg, app.config.tz):%d.%m}")
+    lines.append(f"💸 Ліміт позики: {bank.limit_for(member.reputation, cfg)} (репутація {member.reputation:+d})")
+    return "\n".join(lines)
+
+
+@router.message(Command("deposit"), group_only)
+async def deposit_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
+    amount = first_int(command.args)
+    if amount is None:
+        await message.reply("Формат: <code>/deposit 30</code>, зняти: <code>/withdraw 30</code> або все: /withdraw")
+        return
+    try:
+        await message.reply(await _save(app, message.chat.id, message.from_user, amount))
+    except EconomyError as err:
+        await message.reply(f"❌ {err}")
+
+
+@router.message(Command("withdraw"), group_only)
+async def withdraw_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
+    amount = first_int(command.args)
+    if command.args and amount is None:  # a typo must not take everything
+        await message.reply("Формат: <code>/withdraw 30</code> або все: /withdraw")
+        return
+    try:
+        await message.reply(await _withdraw(app, message.chat.id, message.from_user, amount))
+    except EconomyError as err:
+        await message.reply(f"❌ {err}")
+
+
+# ------------------------------------------------------------------ buttons
+
+
+async def _loan_button(app: AppContext, chat_id: int, user: TgUser, amount: int) -> tuple[str, bool]:
+    """(answer, done): the first tap only tells the price, so a stray one costs nothing."""
+    cfg, eco, key, now = app.config.bank, app.config.economy, (chat_id, user.id), time.monotonic()
+    asked, when = _asked.pop(key, (0, 0.0))
+    if asked == amount and now - when < CONFIRM_SECONDS:
+        return await _borrow(app, chat_id, user, amount), True
+    async with app.sessionmaker() as session:
+        await community.touch_user(session, user)
+        await ensure_active(session, chat_id, user.id, app.config.reputation)
+        await bank.check_loan(session, chat_id, user.id, amount, cfg, eco)
+        await session.commit()
+    _asked[key] = (amount, now)
+    return f"Позичити {amount}? Повернути доведеться {bank.debt_for(amount, cfg)}. Натисни ще раз, щоб взяти", False
+
+
+@router.callback_query(BankCb.filter())
+async def bank_button(callback: CallbackQuery, callback_data: BankCb, app: AppContext) -> None:
+    msg, user = callback.message, callback.from_user
+    if callback_data.action == "close":
+        await callback.answer()
+        try:
+            await callback.bot.delete_message(msg.chat.id, msg.message_id)
+        except TelegramAPIError as err:
+            log.warning("Can't delete the bank panel: %s", err)
+        return
+    try:
+        if callback_data.action == "repay":
+            async with app.sessionmaker() as session:
+                await community.touch_user(session, user)
+                await session.commit()
+            answer, done = await _repay(app, msg.chat.id, user.id), True
+        elif callback_data.action == "deposit":
+            answer, done = await _save(app, msg.chat.id, user, callback_data.amount), True
+        elif callback_data.action == "withdraw":
+            answer, done = await _withdraw(app, msg.chat.id, user, None), True
+        elif callback_data.action == "mine":
+            answer, done = await _my_account(app, msg.chat.id, user), False
+        else:
+            answer, done = await _loan_button(app, msg.chat.id, user, callback_data.amount)
+    except EconomyError as err:
+        await callback.answer(alert_text(err), show_alert=True)
+        return
+    await callback.answer(answer[:200], show_alert=True)
+    if done:
+        text, kb = await panel(app, msg.chat.id)
+        try:
+            await callback.bot.edit_message_text(text, chat_id=msg.chat.id, message_id=msg.message_id, reply_markup=kb)
+        except TelegramAPIError as err:
+            log.warning("Failed to refresh the bank panel: %s", err)
+
+
+# ------------------------------------------------------------------ jobs
+
+
+async def open_banks(app: AppContext) -> None:
+    """Give every group's bank its starting capital, once."""
+    for chat_id in app.settings.chats:
+        if chat_id < 0:
+            async with app.sessionmaker() as session:
+                await bank.open_bank(session, chat_id, datetime.now(app.config.tz).date(), app.config.bank)
+                await session.commit()
+
+
+async def collect_debts(app: AppContext) -> None:
+    """Whoever has earned enough gives the loan back, wherever the kalets came from."""
+    cfg, eco = app.config.bank, app.config.economy
+    for chat_id in app.settings.chats:
+        async with app.sessionmaker() as session:
+            lines = []
+            for loan, member in await bank.collect(session, chat_id, cfg, eco):
+                name = html.escape(member.user.display_name)
+                lines.append(
+                    f"🏦 {name} повертає банку <b>{money(loan.debt, eco)}</b> "
+                    f"(позика {loan.amount} + комісія {loan.debt - loan.amount}). Баланс: {member.balance}"
+                )
+            await session.commit()
+        if lines:
+            try:
+                await app.bot.send_message(chat_id, "\n".join(lines), disable_notification=True)
+            except TelegramAPIError as err:
+                log.warning("Failed to announce collected debts in %s: %s", chat_id, err)

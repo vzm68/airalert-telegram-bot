@@ -63,7 +63,7 @@ async def test_lottery_buy_and_draw(sessionmaker):
         state = await games.lottery_state(s, CHAT, DAY, cfg)
         assert (state.pot, state.tickets, state.players) == (10, 5, 2)
         result = await games.draw_lottery(s, CHAT, DAY, cfg, ECO, rng=random.Random(1))
-        assert (result.prize, result.burned) == (9, 1)
+        assert (result.prize, result.fee) == (9, 1)
         balances = {u: (await s.get(Member, (CHAT, u))).balance for u in (1, 2)}
         assert sum(balances.values()) == 20 - 10 + 9  # start 10+10, tickets -10, prize +9
         assert await games.draw_lottery(s, CHAT, DAY + timedelta(days=1), cfg, ECO) is None
@@ -75,7 +75,7 @@ async def test_lottery_with_one_player_is_refunded(sessionmaker):
         await post(s, 1)
         await games.buy_tickets(s, CHAT, 1, DAY, 3, cfg, ECO)
         result = await games.draw_lottery(s, CHAT, DAY, cfg, ECO)
-        assert result.refunded and (result.prize, result.burned) == (6, 0)
+        assert result.refunded and (result.prize, result.fee) == (6, 0)
         assert (await s.get(Member, (CHAT, 1))).balance == 10
 
 

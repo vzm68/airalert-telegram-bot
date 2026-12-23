@@ -17,7 +17,7 @@ from bot.filters import IsAdmin
 from bot.services import community, wheel
 from bot.services.community import as_utc, money
 from bot.services.titles import is_restricted, reputation_of
-from bot.utils import mention
+from bot.utils import mention, tg_name
 
 log = logging.getLogger(__name__)
 router = Router(name="wheel")
@@ -205,9 +205,9 @@ async def guess_message(message: Message, app: AppContext) -> None:
 
     match result.outcome:
         case wheel.Outcome.WIN:
-            await _close_board(app, game, f"🏆 Вгадав(ла) {html.escape(user.full_name)}: +{money(result.reward, eco)}")
+            await _close_board(app, game, f"🏆 Вгадав(ла) {html.escape(tg_name(user))}: +{money(result.reward, eco)}")
             await message.reply(
-                f"🎉 {mention(user.id, user.full_name)} вгадує слово <b>{game.word.upper()}</b> "
+                f"🎉 {mention(user.id, tg_name(user))} вгадує слово <b>{game.word.upper()}</b> "
                 f"і отримує <b>+{money(result.reward, eco)}</b>!\n💰 Баланс: {money(member.balance, eco)}"
             )
         case wheel.Outcome.WRONG:

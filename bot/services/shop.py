@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import EconomyConfig
 from bot.db.models import Member, Purchase, ShopItem
+from bot.services import bank
 from bot.services.community import EconomyError, change_balance, ensure_member, money
 
 
@@ -48,6 +49,7 @@ async def buy(
     if member.balance < item.price:
         raise EconomyError(f"Не вистачає: потрібно {money(item.price, eco)}, а є {money(member.balance, eco)}")
     member = await change_balance(session, chat_id, user_id, -item.price, "shop", start_balance=eco.start_balance)
+    await bank.deposit(session, chat_id, item.price)
     if item.stock is not None:
         item.stock -= 1
         if item.stock <= 0:

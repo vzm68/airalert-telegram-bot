@@ -71,7 +71,7 @@ async def test_menu_opens_games(env):  # noqa: F811
     await say(ANNA, "привіт")
     for page, expected in (
         ("daily", "Щоденний бонус"), ("slot", "🎰"), ("lottery", "Лотерея дня"), ("shop", "Магазин"),
-        ("roulette", "улетка"),
+        ("roulette", "улетка"), ("blackjack", "Блекджек"), ("bank", "Банк чату"),
     ):  # fmt: skip
         await say(ANNA, "/menu")
         msg = shown(bot)

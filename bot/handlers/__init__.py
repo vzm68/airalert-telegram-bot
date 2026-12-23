@@ -5,6 +5,8 @@ from aiogram import Router
 from bot.filters import AllowedChat
 from bot.handlers import (
     admin,
+    bank,
+    blackjack,
     common,
     community,
     daily_bonus,
@@ -39,6 +41,8 @@ def build_router() -> Router:
         shop.router,
         games.router,
         roulette.router,
+        blackjack.router,
+        bank.router,
         lottery.router,
         giveaway.router,
         daily_titles.router,

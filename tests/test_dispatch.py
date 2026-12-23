@@ -56,6 +56,8 @@ class RecordingBot(Bot):
 async def env(sessionmaker, app_config, monkeypatch):
     from bot.handlers import reactions
 
+    reactions._missed.clear()
+    reactions._last_restriction.clear()
     reactions._last_announce.clear()  # title announcement cooldown is module state
     games_handlers.SLOTS.clear()
     monkeypatch.setattr(games_handlers, "DUEL_SUSPENSE", 0)
@@ -128,6 +130,15 @@ async def test_group_flow(env):
     # commands are not counted as messages
     await say(ANNA, "/stats")
     assert "сьогодні: <b>2</b>" in bot.texts()[-1]
+
+
+async def test_spam_is_warned_and_not_counted(env):
+    bot, say, _ = env
+    for _i in range(9):
+        await say(ANNA, "ок")
+    assert len([t for t in bot.texts() if "Досить спамити" in t]) == 1
+    await say(ANNA, "/stats")  # commands still work
+    assert "сьогодні: <b>5</b>" in bot.texts()[-1]
 
 
 async def test_ignores_unknown_chats(env, sessionmaker):

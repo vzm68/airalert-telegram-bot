@@ -19,7 +19,7 @@ from bot.services import community, giveaway
 from bot.services.community import EconomyError, as_utc
 from bot.services.giveaway import GiveawayError
 from bot.services.titles import ensure_active, restricted_ids
-from bot.utils import mention
+from bot.utils import mention, tg_name
 
 log = logging.getLogger(__name__)
 router = Router(name="giveaway")
@@ -100,7 +100,7 @@ async def random_cmd(message: Message, command: CommandObject, app: AppContext) 
         g = await giveaway.create(
             session, message.chat.id, message.from_user.id, title, minutes, winners, datetime.now(UTC)
         )
-        sent = await message.answer(render(g, message.from_user.full_name, [], app), reply_markup=keyboard(g, 0))
+        sent = await message.answer(render(g, tg_name(message.from_user), [], app), reply_markup=keyboard(g, 0))
         g.message_id = sent.message_id
         await session.commit()
 

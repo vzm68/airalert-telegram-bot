@@ -34,14 +34,29 @@ symbols = ["BTC", "ETH", "SOL", "XRP", "BNB", "DOGE"]
 currency = ["калет", "калети", "калетів"]   # plural forms: 1 / 2 / 5
 emoji = "💩"                                # shown after every amount
 start_balance = 10
-daily_rewards = [10, 5, 2]                  # top-1, top-2, top-3 of the day
+daily_rewards = [10, 5, 3]                  # top-1, top-2, top-3 of the day
+active_reward = 1                           # everyone else who wrote at least one message
 rewards_time = 00:00:00                     # when yesterday's winners are paid
+
+[bank]             # /bank: gets losses, fees and shop spending; pays winnings, loans and deposit interest
+interest = 0.2     # paid on top of the loan
+reserve = 0.2      # the debt is taken when the balance covers it plus this share of the loan
+amounts = [10, 25, 50, 100]  # loan and deposit buttons
+capital_per_member = 10      # starting capital per member active in the last 7 days
+min_capital = 50
+daily_support = 1            # while the bank has less than that: +1 per member who wrote during the day
+max_share = 0.5              # one loan takes at most this share of the bank
+loan_days = 7
+overdue_penalty = 2          # reputation per day after that, never below 0
+deposit_weekly = 0.1         # interest for 7 days, added every night
+max_deposit = 300
+limits = { 0 = 10, 1 = 25, 6 = 40, 11 = 60, 20 = 100, 51 = 150, 101 = 200, 151 = 300 }  # reputation = largest loan
 
 [reputation]
 positive = ["👍", "❤", "🔥", "👏", "💯", "🏆", "😍", "🤝", "⚡", "😁", "😨", "👀", "🥰", "🤣"]
 negative = ["👎", "💩", "🤡", "🤮"]
 daily_limit = 20                            # votes one member can give per day (0 = unlimited)
-daily_rewards = [5, 3, 2]                   # nightly rating for the top-1, top-2, top-3 of the day
+daily_rewards = [10, 5, 3]                  # nightly rating for the top-1, top-2, top-3 of the day
 active_reward = 1                           # everyone else who wrote at least one message
 silence_step = 1                            # silence: -1, -2, -3... for each day in a row (0 = off)
 silence_max = 5                             # largest penalty per day (0 = unlimited)
@@ -54,9 +69,15 @@ titles = [
   { min = 11, title = "підручний" },
   { min = 20, title = "порядочний" },
   { min = 51, title = "активіст" },
-  { min = 101, title = "смотрящій" },
-  { min = 151, title = "говядина" },
+  { min = 101, title = "говядина" },
+  { min = 151, title = "смотрящій" },
 ]
+
+[antispam]         # GIFs and tiny texts ("ок", "ааа"): too many in a row = a warning, then nothing is counted
+max_light = 5      # allowed within the window (0 = off)
+window_seconds = 60
+short_letters = 3  # a text of at most this many different letters is tiny
+ignore_minutes = 10
 
 [games.slot]       # /slot: 7️⃣7️⃣7️⃣ ×jackpot, three of a kind ×triple, a pair ×pair (bet back)
 min_bet = 1
@@ -67,7 +88,7 @@ pair = 1
 spin_seconds = 3   # pause between spins of one member
 idle_seconds = 180 # an unused panel closes itself
 
-[games.duel]       # /duel: dice duel, the winner takes both bets minus the fee (burned)
+[games.duel]       # /duel: dice duel, the winner takes both bets minus the fee (goes to the bank)
 min_bet = 1
 max_bet = 100
 fee = 0.1
@@ -79,6 +100,15 @@ extend_seconds = 20  # a new player at the last moment leaves at least this long
 chips = [1, 5, 10, 25, 50]
 max_bet = 100      # per member per round, all bets together
 max_number_bet = 10  # on a single number (it pays 36x)
+
+[games.blackjack]  # /blackjack: one shared table per chat, everybody against the dealer
+betting_seconds = 60
+extend_seconds = 20  # a new player leaves at least this long for the others to join
+turn_seconds = 40    # everybody plays at the same time
+think_seconds = 15   # at least this long after every move
+chips = [1, 5, 10, 25, 50]
+max_bet = 100        # before doubling
+max_players = 7
 
 [games.lottery]    # /lottery: daily draw at economy.rewards_time, winner takes the pot minus the fee
 ticket_price = 2

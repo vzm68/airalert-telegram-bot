@@ -12,9 +12,10 @@ from aiogram.types import Message
 from bot.context import AppContext
 from bot.db.models import User
 from bot.filters import IsAdmin
-from bot.services import community, daily_bonus, daily_titles
+from bot.services import bank, community, daily_bonus, daily_titles
 from bot.services.community import EconomyError, currency_name, money, plural
 from bot.services.titles import ensure_active, is_restricted, title_for
+from bot.utils import tg_name
 
 router = Router(name="community")
 
@@ -33,7 +34,8 @@ group_only = F.chat.type.in_({"group", "supergroup"})
 GROUP_COMMANDS = (
     "stats", "me", "top", "chatstats", "balance", "bal", "pay", "rich", "rep", "give",
     "shop", "additem", "delitem", "purchases", "slot", "spin", "duel", "lottery", "ticket", "lotto",
-    "random", "giveaway", "day",
+    "random", "giveaway", "day", "bank", "loan", "borrow", "repay",
+    "deposit", "withdraw",
 )  # fmt: skip
 
 
@@ -61,7 +63,7 @@ async def resolve_target(message: Message, command: CommandObject, app: AppConte
         async with app.sessionmaker() as session:
             await community.touch_user(session, reply.from_user)
             await session.commit()
-        return reply.from_user.id, html.escape(reply.from_user.full_name)
+        return reply.from_user.id, html.escape(tg_name(reply.from_user))
     for arg in (command.args or "").split():
         if arg.startswith("@"):
             async with app.sessionmaker() as session:
@@ -78,6 +80,8 @@ async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
     async with app.sessionmaker() as session:
         st = await community.member_stats(session, chat_id, user_id, today(app))
         day_titles = await daily_titles.titles_of(session, chat_id, user_id, today(app))
+        loan = await bank.active_loan(session, chat_id, user_id)
+        savings = await bank.savings_of(session, chat_id, user_id)
     if st is None:
         return "🤷 Про цього учасника ще немає статистики"
     eco = app.config.economy
@@ -92,7 +96,9 @@ async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
         f"  за 30 днів: <b>{st.messages.month}</b>\n"
         f"  за весь час: <b>{st.messages.total}</b> ({rank})\n\n"
         f"💰 Баланс: <b>{money(st.member.balance, eco)}</b>\n"
-        f"⭐️ Репутація: <b>{st.member.reputation:+d}</b> · 🏷 {title_label(st.member.reputation, app)}\n"
+        + (f"🏦 Борг банку: <b>{loan.debt}</b>\n" if loan else "")
+        + (f"📥 На депозиті: <b>{savings.amount}</b>\n" if savings and savings.amount else "")
+        + f"⭐️ Репутація: <b>{st.member.reputation:+d}</b> · 🏷 {title_label(st.member.reputation, app)}\n"
         + (f"🔥 Серія /daily: {streak} дн.\n" if (streak := daily_bonus.current_streak(st.member, today(app))) else "")
         + (f"🎖 Сьогодні: {', '.join(html.escape(t) + ' дня' for t in day_titles)}\n" if day_titles else "")
         + f"<i>У статистиці з {since}</i>"
@@ -166,9 +172,15 @@ async def balance_cmd(message: Message, command: CommandObject, app: AppContext)
         member = await community.ensure_member(
             session, message.chat.id, target[0] if target else message.from_user.id, eco.start_balance
         )
+        loan = await bank.active_loan(session, message.chat.id, member.user_id)
+        savings = await bank.savings_of(session, message.chat.id, member.user_id)
         await session.commit()
     who = target[1] if target else "У тебе"
-    await message.reply(f"💰 {who}: <b>{money(member.balance, eco)}</b>")
+    await message.reply(
+        f"💰 {who}: <b>{money(member.balance, eco)}</b>"
+        + (f"\n🏦 Борг банку: {loan.debt}" if loan else "")
+        + (f"\n📥 На депозиті: {savings.amount}" if savings and savings.amount else "")
+    )
 
 
 @router.message(Command("pay"), group_only)
@@ -188,13 +200,14 @@ async def pay_cmd(message: Message, command: CommandObject, app: AppContext) -> 
         async with app.sessionmaker() as session:
             await community.touch_user(session, message.from_user)
             await ensure_active(session, message.chat.id, message.from_user.id, app.config.reputation)
+            await bank.ensure_no_debt(session, message.chat.id, message.from_user.id, eco)
             sender, _ = await community.transfer(session, message.chat.id, message.from_user.id, target[0], amount, eco)
             await session.commit()
     except EconomyError as err:
         await message.reply(f"❌ {err}")
         return
     await message.reply(
-        f"✅ {html.escape(message.from_user.full_name)} → {target[1]}: <b>{money(amount, eco)}</b>\n"
+        f"✅ {html.escape(tg_name(message.from_user))} → {target[1]}: <b>{money(amount, eco)}</b>\n"
         f"Залишок: {money(sender.balance, eco)}"
     )
 
@@ -221,13 +234,13 @@ async def give_cmd(message: Message, command: CommandObject, app: AppContext) ->
 async def rich_text(app: AppContext, chat_id: int) -> str:
     eco = app.config.economy
     async with app.sessionmaker() as session:
-        members = await community.top_members(session, chat_id, "balance", 20)
+        members = await bank.richest(session, chat_id, 20)
     if not members:
         return "💰 Поки що гаманців немає"
     lines = [f"💰 <b>Найбагатші</b> ({currency_name(eco)})\n"]
-    for i, m in enumerate(members):
+    for i, (m, saved) in enumerate(members):
         place = MEDALS[i] if i < 3 else f"{i + 1}."
-        lines.append(f"{place} {name(m.user)} — {m.balance}")
+        lines.append(f"{place} {name(m.user)} — {m.balance + saved}" + (f" (депозит {saved})" if saved else ""))
     return "\n".join(lines)
 
 

@@ -16,6 +16,8 @@ from aiogram.types import User as TgUser
 
 from bot.context import AppContext
 from bot.handlers import community, info
+from bot.handlers.bank import show_bank
+from bot.handlers.blackjack import open_table as open_blackjack
 from bot.handlers.common import HELP
 from bot.handlers.daily_bonus import daily_text
 from bot.handlers.daily_titles import day_text
@@ -26,6 +28,7 @@ from bot.handlers.roulette import open_table
 from bot.handlers.shop import shop_view
 from bot.handlers.wheel import show_board
 from bot.services.community import EconomyError
+from bot.utils import tg_name
 
 log = logging.getLogger(__name__)
 router = Router(name="menu")
@@ -56,8 +59,9 @@ SECTIONS: dict[str, tuple[str, list[tuple[str, str]]]] = {
         "🎮 <b>Ігри</b>\n\nКнопка відкриє гру в чаті. Командами:\n"
         "⚔️ <code>/duel @user 10</code> — дуель на кубиках\n"
         "🎁 <code>/random 1h Пиво</code> — розіграш",
-        [("daily", "🎁 Бонус дня"), ("slot", "🎰 Слот"), ("roulette", "🎯 Рулетка"), ("lottery", "🎟 Лотерея"),
-         ("pole", "🎡 Поле чудес"), ("shop", "🛒 Магазин")],
+        [("daily", "🎁 Бонус дня"), ("slot", "🎰 Слот"), ("roulette", "🎯 Рулетка"), ("blackjack", "🃏 Блекджек"),
+         ("lottery", "🎟 Лотерея"),
+         ("pole", "🎡 Поле чудес"), ("shop", "🛒 Магазин"), ("bank", "🏦 Банк")],
     ),
 }  # fmt: skip
 ROOT = [("home", "🏠 Дім"), ("money", "💱 Курси"), ("stats", "📊 Статистика"), ("games", "🎮 Ігри"),
@@ -103,7 +107,7 @@ async def _daily(app: AppContext, chat_id: int, user: TgUser) -> str | None:
     text = await daily_text(app, chat_id, user)
     if not text.startswith("🎁"):  # already claimed or not allowed
         return text
-    await app.bot.send_message(chat_id, f"👤 {html.escape(user.full_name)}\n{text}")
+    await app.bot.send_message(chat_id, f"👤 {html.escape(tg_name(user))}\n{text}")
     return None
 
 
@@ -114,6 +118,16 @@ async def _slot(app: AppContext, chat_id: int, user: TgUser) -> str | None:
 
 async def _roulette(app: AppContext, chat_id: int, user: TgUser) -> str | None:
     await open_table(app.bot, app, chat_id, user)
+    return None
+
+
+async def _blackjack(app: AppContext, chat_id: int, user: TgUser) -> str | None:
+    await open_blackjack(app.bot, app, chat_id, user)
+    return None
+
+
+async def _bank(app: AppContext, chat_id: int, user: TgUser) -> str | None:
+    await show_bank(app.bot, app, chat_id)
     return None
 
 
@@ -133,7 +147,8 @@ async def _shop(app: AppContext, chat_id: int, user: TgUser) -> str | None:
 
 
 ACTIONS: dict[str, Callable[[AppContext, int, TgUser], Awaitable[str | None]]] = {
-    "daily": _daily, "slot": _slot, "roulette": _roulette, "lottery": _lottery, "pole": _pole, "shop": _shop,
+    "daily": _daily, "slot": _slot, "roulette": _roulette, "blackjack": _blackjack, "lottery": _lottery,
+    "pole": _pole, "shop": _shop, "bank": _bank,
 }  # fmt: skip
 
 

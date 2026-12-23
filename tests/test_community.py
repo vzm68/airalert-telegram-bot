@@ -144,12 +144,13 @@ async def test_daily_rewards_once(sessionmaker):
     app = rewards_app(sessionmaker, sent)
     await pay_daily_rewards(app, DAY)
     await pay_daily_rewards(app, DAY)  # second run must not pay again
-    assert await members(sessionmaker, "balance", 1, 2, 3, 4) == {1: 20, 2: 15, 3: 12, 4: 10}
-    assert await members(sessionmaker, "reputation", 1, 2, 3, 4) == {1: 5, 2: 3, 3: 2, 4: 1}
+    assert await members(sessionmaker, "balance", 1, 2, 3, 4) == {1: 20, 2: 15, 3: 13, 4: 11}
+    assert await members(sessionmaker, "reputation", 1, 2, 3, 4) == {1: 10, 2: 5, 3: 3, 4: 1}
     assert len(sent) == 1
     text = sent[0][1]
-    assert "Аня — 9 · <b>+10 калетів 💩</b> · ⭐️ +5" in text and "Інші, хто писав (1): ⭐️ +1" in text
-    assert "Аня: забродівший → <b>каловічок</b>" in text and "Мовчали" not in text
+    assert "Аня — 9 · <b>+10 калетів 💩</b> · ⭐️ +10" in text
+    assert "Інші, хто писав (1): <b>+1 калет 💩</b> · ⭐️ +1" in text and "🚫" not in text
+    assert "Аня: забродівший → <b>проходимець</b>" in text and "Мовчали" not in text
 
 
 async def test_silence_penalty_grows_and_resets(sessionmaker):
@@ -196,7 +197,7 @@ async def test_newcomers_are_not_punished(sessionmaker):
     assert (await members(sessionmaker, "reputation", 2))[2] == 0
 
 
-def test_stickers_and_gifs_are_not_counted():
+def test_gifs_are_counted_but_not_stickers():
     from aiogram.types import Animation, Chat, Document, Message, Sticker
 
     from bot.middlewares.stats import is_counted
@@ -208,10 +209,35 @@ def test_stickers_and_gifs_are_not_counted():
     assert is_counted(Message(**base, text="привіт"))
     assert not is_counted(Message(**base, text="/stats"))
     assert not is_counted(Message(**base, sticker=sticker))
-    # Telegram sends GIFs with both `animation` and `document`, and possibly a caption
-    assert not is_counted(
-        Message(**base, animation=gif, document=Document(file_id="g", file_unique_id="g"), caption="lol")
-    )
+    # Telegram sends GIFs with both `animation` and `document`
+    assert is_counted(Message(**base, animation=gif, document=Document(file_id="g", file_unique_id="g")))
+    assert is_counted(Message(**base, animation=gif))
+
+
+def test_spam_guard():
+    from aiogram.types import Animation, Chat, Message
+
+    from bot.config import AntispamConfig
+    from bot.services.spam import SpamGuard
+
+    guard, cfg, start = SpamGuard(), AntispamConfig(), datetime(2026, 1, 1, tzinfo=UTC)
+    gif = Animation(file_id="g", file_unique_id="g", width=1, height=1, duration=1)
+
+    def send(second, uid=1, **content):
+        msg = Message(message_id=1, date=start + timedelta(seconds=second), chat=Chat(id=CHAT, type="supergroup"),
+                      from_user=tg(uid), **content)  # fmt: skip
+        return guard.check(msg, cfg)
+
+    counted, spam, ignored = (True, False), (False, True), (False, False)
+    assert all(send(i, uid=2, text=f"нормальне повідомлення {i}") == counted for i in range(20))
+    assert all(send(i * 15, uid=3, animation=gif) == counted for i in range(20))  # GIFs at a calm pace
+    # GIFs and tiny texts add up; the sixth within a minute is too much
+    assert [send(i, animation=gif) for i in range(3)] == [counted] * 3
+    assert [send(3, text="ок"), send(4, text="АААааа"), send(5, text="ха")] == [counted, counted, spam]
+    assert send(6, animation=gif) == ignored  # warned only once
+    assert send(300, text="звичайне довге повідомлення") == ignored
+    assert send(300, uid=2, text="ок") == counted  # others are not affected
+    assert send(606, animation=gif) == counted  # 10 minutes later
 
 
 def test_emoji_only_messages_are_not_counted():

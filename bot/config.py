@@ -118,9 +118,34 @@ class EconomyConfig(BaseModel):
     emoji: str = "💩"  # shown after every amount and mention of the currency
     start_balance: int = Field(default=10, ge=0)
     # payout for daily places 1, 2, 3...
-    daily_rewards: list[int] = Field(default_factory=lambda: [10, 5, 2])
+    daily_rewards: list[int] = Field(default_factory=lambda: [10, 5, 3])
+    active_reward: int = Field(default=1, ge=0)  # everyone else who wrote anything
     # local time when yesterday's results are paid out
     rewards_time: dtime = dtime(0, 0)
+
+
+class BankConfig(BaseModel):
+    """Everything lost in games, fees and shop spending; pays game winnings, loans and interest on deposits."""
+
+    # the bank starts with this much per member active in the last 7 days; below that it also gets
+    # `daily_support` for everyone who wrote during the day, so it grows together with the group
+    capital_per_member: int = Field(default=10, ge=0)
+    min_capital: int = Field(default=50, ge=0)
+    daily_support: int = Field(default=1, ge=0)
+
+    interest: float = Field(default=0.2, gt=0)  # share of the loan paid on top of it
+    # the debt is taken automatically when the balance covers it plus this share of the loan
+    reserve: float = Field(default=0.2, ge=0)
+    amounts: list[int] = Field(default_factory=lambda: [10, 25, 50, 100])  # loan and deposit buttons
+    # lowest reputation -> largest loan; the steps match the titles
+    limits: dict[int, int] = Field(
+        default_factory=lambda: {0: 10, 1: 25, 6: 40, 11: 60, 20: 100, 51: 150, 101: 200, 151: 300}
+    )
+    max_share: float = Field(default=0.5, gt=0, le=1)  # one loan takes at most this share of the bank
+    loan_days: int = Field(default=7, ge=1)
+    overdue_penalty: int = Field(default=2, ge=0)  # reputation per day after that, never below 0
+    deposit_weekly: float = Field(default=0.1, ge=0)  # interest for 7 days, added every night
+    max_deposit: int = Field(default=300, ge=1)
 
 
 class TitleTier(BaseModel):
@@ -130,7 +155,7 @@ class TitleTier(BaseModel):
 
 def _default_titles() -> list[TitleTier]:
     tiers = [(0, "забродівший"), (1, "каловічок"), (6, "проходимець"), (11, "підручний"),
-             (20, "порядочний"), (51, "активіст"), (101, "смотрящій"), (151, "говядина")]  # fmt: skip
+             (20, "порядочний"), (51, "активіст"), (101, "говядина"), (151, "смотрящій")]  # fmt: skip
     return [TitleTier(min=m, title=t) for m, t in tiers]
 
 
@@ -160,7 +185,7 @@ class ReputationConfig(BaseModel):
     # how many reputation votes one member can give per day (0 = unlimited)
     daily_limit: int = Field(default=20, ge=0)
     # nightly rating for yesterday's messages: places 1, 2, 3..., then everyone else who wrote anything
-    daily_rewards: list[int] = Field(default_factory=lambda: [5, 3, 2])
+    daily_rewards: list[int] = Field(default_factory=lambda: [10, 5, 3])
     active_reward: int = Field(default=1, ge=0)
     # silent members lose step x (days of silence in a row): -1, -2, -3...; 0 = no penalty
     silence_step: int = Field(default=1, ge=0)
@@ -168,6 +193,15 @@ class ReputationConfig(BaseModel):
     # reputation below 0: this title, and no games, shop, transfers, giveaways, daily rewards or voting
     restricted_title: str = "опущений"
     titles: list[TitleTier] = Field(default_factory=_default_titles)
+
+
+class AntispamConfig(BaseModel):
+    """More than `max_light` GIFs / tiny texts within the window: a warning, and nothing is counted for a while."""
+
+    max_light: int = Field(default=5, ge=0)  # 0 = off
+    window_seconds: int = Field(default=60, ge=1)
+    short_letters: int = Field(default=3, ge=0)  # a text of at most this many different letters is tiny
+    ignore_minutes: int = Field(default=10, ge=1)
 
 
 class SlotConfig(BaseModel):
@@ -184,7 +218,7 @@ class SlotConfig(BaseModel):
 class DuelConfig(BaseModel):
     min_bet: int = Field(default=1, ge=1)
     max_bet: int = Field(default=100, ge=1)
-    fee: float = Field(default=0.1, ge=0, lt=1)  # share of the pot burned
+    fee: float = Field(default=0.1, ge=0, lt=1)  # share of the pot that goes to the bank
     timeout_seconds: int = Field(default=300, ge=30)
 
 
@@ -193,7 +227,7 @@ class LotteryConfig(BaseModel):
     max_tickets_per_day: int = Field(default=50, ge=1)
     # reminders to join, sent only when somebody has already bought tickets
     remind_times: list[dtime] = Field(default_factory=lambda: [dtime(10, 30), dtime(14), dtime(17, 30), dtime(21, 30)])
-    fee: float = Field(default=0.1, ge=0, lt=1)  # share of the pot burned
+    fee: float = Field(default=0.1, ge=0, lt=1)  # share of the pot that goes to the bank
 
 
 class RouletteConfig(BaseModel):
@@ -205,11 +239,22 @@ class RouletteConfig(BaseModel):
     max_number_bet: int = Field(default=10, ge=1)  # a number pays 36x, so its limit keeps the economy sane
 
 
+class BlackjackConfig(BaseModel):
+    betting_seconds: int = Field(default=60, ge=10)
+    extend_seconds: int = Field(default=20, ge=0)  # a new player leaves everybody at least this long to join
+    turn_seconds: int = Field(default=40, ge=10)  # everybody plays at the same time
+    think_seconds: int = Field(default=15, ge=0)  # at least this long after every move
+    chips: list[int] = Field(default_factory=lambda: [1, 5, 10, 25, 50], min_length=1)
+    max_bet: int = Field(default=100, ge=1)  # before doubling
+    max_players: int = Field(default=7, ge=1, le=10)  # one deck is enough for 10
+
+
 class GamesConfig(BaseModel):
     slot: SlotConfig = Field(default_factory=SlotConfig)
     duel: DuelConfig = Field(default_factory=DuelConfig)
     lottery: LotteryConfig = Field(default_factory=LotteryConfig)
     roulette: RouletteConfig = Field(default_factory=RouletteConfig)
+    blackjack: BlackjackConfig = Field(default_factory=BlackjackConfig)
 
 
 class GiveawayConfig(BaseModel):
@@ -272,7 +317,9 @@ class AppConfig(BaseModel):
     digest: DigestConfig = Field(default_factory=DigestConfig)
     crypto: CryptoConfig = Field(default_factory=CryptoConfig)
     economy: EconomyConfig = Field(default_factory=EconomyConfig)
+    bank: BankConfig = Field(default_factory=BankConfig)
     reputation: ReputationConfig = Field(default_factory=ReputationConfig)
+    antispam: AntispamConfig = Field(default_factory=AntispamConfig)
     games: GamesConfig = Field(default_factory=GamesConfig)
     giveaway: GiveawayConfig = Field(default_factory=GiveawayConfig)
     daily_titles: DailyTitlesConfig = Field(default_factory=DailyTitlesConfig)

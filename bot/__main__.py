@@ -18,16 +18,19 @@ from bot.db import create_engine_and_sessionmaker
 from bot.db.migrate import upgrade_db
 from bot.digest import send_digest
 from bot.handlers import build_router
+from bot.handlers.bank import collect_debts, open_banks
+from bot.handlers.blackjack import blackjack_tick
 from bot.handlers.common import COMMANDS
 from bot.handlers.giveaway import finish_due_giveaways
 from bot.handlers.lottery import remind_lottery
+from bot.handlers.reactions import announce_missed_titles
 from bot.handlers.reminders import send_due_reminders
 from bot.handlers.roulette import roulette_tick
 from bot.handlers.wheel import start_rounds, wheel_tick
 from bot.jobs.alerts import check_alerts
 from bot.jobs.outages import check_outages
 from bot.jobs.pinger import check_power
-from bot.jobs.rewards import draw_lotteries, pay_daily_rewards
+from bot.jobs.rewards import draw_lotteries, pay_daily_rewards, settle_banks
 from bot.middlewares.retry import RetryAfterMiddleware
 from bot.middlewares.stats import StatsMiddleware
 from bot.middlewares.throttling import ThrottlingMiddleware
@@ -82,9 +85,20 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
         id="lottery",
         misfire_grace_time=3600,
     )
-    # catch up if the bot was down at payout time (both are idempotent)
+    sched.add_job(
+        settle_banks,
+        "cron",
+        hour=cfg.economy.rewards_time.hour,
+        minute=cfg.economy.rewards_time.minute,
+        second=15,
+        args=[app],
+        id="bank",
+        misfire_grace_time=3600,
+    )
+    # catch up if the bot was down at payout time (all are idempotent)
     sched.add_job(pay_daily_rewards, args=[app], id="rewards_catchup")
     sched.add_job(draw_lotteries, args=[app], id="lottery_catchup")
+    sched.add_job(settle_banks, args=[app], id="bank_catchup")
     sched.add_job(finish_due_giveaways, "interval", seconds=15, args=[app], id="giveaways")
     sched.add_job(send_due_reminders, "interval", seconds=15, args=[app], id="reminders")
     for i, t in enumerate(cfg.games.lottery.remind_times):
@@ -95,6 +109,9 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
                       misfire_grace_time=300)  # fmt: skip
     sched.add_job(wheel_tick, "interval", seconds=30, args=[app], id="wheel_reveal")
     sched.add_job(roulette_tick, "interval", seconds=2, args=[app], id="roulette")
+    sched.add_job(blackjack_tick, "interval", seconds=2, args=[app], id="blackjack")
+    sched.add_job(collect_debts, "interval", seconds=15, args=[app], id="debts")
+    sched.add_job(announce_missed_titles, "interval", seconds=30, args=[app], id="missed_titles")
     sched.add_job(heartbeat, "interval", seconds=30, id="heartbeat")
     return sched
 
@@ -156,6 +173,7 @@ async def main() -> None:
         scheduler.start()
         if app.discord:
             app.discord.start()
+        await open_banks(app)
         await announce_updates(app)
         await bot.delete_webhook(drop_pending_updates=True)
         # message_reaction updates are only delivered when explicitly requested

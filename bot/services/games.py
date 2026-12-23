@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import EconomyConfig, LotteryConfig, SlotConfig
 from bot.db.models import LotteryTicket, Member
+from bot.services import bank
 from bot.services.community import EconomyError, change_balance, ensure_member, money
 
 # ------------------------------------------------------------------ slot
@@ -96,10 +97,10 @@ def duel_rolls() -> list[tuple[int, int]]:
 
 
 def duel_payout(bet: int, fee: float) -> tuple[int, int]:
-    """(prize for the winner, burned) from a pot of two bets."""
+    """(prize for the winner, fee for the bank) from a pot of two bets."""
     pot = bet * 2
-    burned = int(pot * fee)
-    return pot - burned, burned
+    taken = int(pot * fee)
+    return pot - taken, taken
 
 
 # ------------------------------------------------------------------ lottery
@@ -145,7 +146,7 @@ class LotteryResult:
     winner_id: int
     winner_tickets: int
     prize: int
-    burned: int
+    fee: int  # goes to the bank
     state: LotteryState
     refunded: bool = False  # the only player got everything back
 
@@ -171,7 +172,8 @@ async def draw_lottery(
         await change_balance(session, chat_id, only, state.pot, "lottery_refund", start_balance=eco.start_balance)
         return LotteryResult(only, tickets, state.pot, 0, state, refunded=True)
     winner = pick_weighted(state.entries, rng)
-    burned = int(state.pot * cfg.fee)
-    prize = state.pot - burned
+    fee = int(state.pot * cfg.fee)
+    prize = state.pot - fee
+    await bank.deposit(session, chat_id, fee)
     await change_balance(session, chat_id, winner, prize, "lottery_win", start_balance=eco.start_balance)
-    return LotteryResult(winner, dict(state.entries)[winner], prize, burned, state)
+    return LotteryResult(winner, dict(state.entries)[winner], prize, fee, state)

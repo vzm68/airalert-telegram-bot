@@ -20,7 +20,7 @@ from bot.context import AppContext
 from bot.db.models import MessageAuthor, RouletteRound
 from bot.filters import AllowedCallback
 from bot.handlers.games import alert_text, delete_quietly, run_background
-from bot.services import community, roulette
+from bot.services import bank, community, roulette
 from bot.services.community import EconomyError, as_utc, money
 from bot.services.titles import ensure_active
 
@@ -39,7 +39,7 @@ _dirty: set[int] = set()  # rounds whose table must be redrawn (by the job, so m
 
 
 class RouletteCb(CallbackData, prefix="rl"):
-    action: str  # bet | chip | help | back | spin | wait | new
+    action: str  # bet | chip | help | back | spin | wait | new | close
     round_id: int
     value: str = ""
 
@@ -69,9 +69,14 @@ def _keyboard(round_id: int, app: AppContext) -> InlineKeyboardMarkup:
     )
 
 
-def _again_keyboard(round_id: int) -> InlineKeyboardMarkup:
-    data = RouletteCb(action="new", round_id=round_id).pack()
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔄 Новий раунд", callback_data=data)]])
+def _finished_keyboard(round_id: int, again: bool = True) -> InlineKeyboardMarkup:
+    buttons = [("🔄 Новий раунд", "new")] if again else []
+    buttons.append(("✖️ Закрити", "close"))
+    row = [
+        InlineKeyboardButton(text=text, callback_data=RouletteCb(action=action, round_id=round_id).pack())
+        for text, action in buttons
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
 def _spinning_keyboard(round_id: int) -> InlineKeyboardMarkup:
@@ -108,7 +113,9 @@ async def _table_text(session: AsyncSession, rnd: RouletteRound, app: AppContext
     return "\n\n".join(blocks)
 
 
-def _result_text(rnd: RouletteRound, table: list[roulette.Player], past: list[int], app: AppContext) -> str:
+def _result_text(
+    rnd: RouletteRound, table: list[roulette.Player], change: int, past: list[int], app: AppContext
+) -> str:
     eco = app.config.economy
     lines = []
     for p in sorted(table, key=lambda p: p.won(rnd.result) - p.staked, reverse=True)[:MAX_PLAYERS_SHOWN]:
@@ -117,7 +124,10 @@ def _result_text(rnd: RouletteRound, table: list[roulette.Player], past: list[in
         lines.append(f"{icon} <b>{html.escape(p.user.display_name)}</b> {net:+d} ({_bets_text(p)})")
     blocks = [f"🎯 Випало <b>{roulette.number_label(rnd.result)}</b>", "\n".join(lines + _more(len(table)))]
     won = sum(p.won(rnd.result) for p in table)
-    blocks.append(f"Ставок на {money(sum(p.staked for p in table), eco)}, виплачено {money(won, eco)}")
+    totals = f"Ставок на {money(sum(p.staked for p in table), eco)}, виплачено {money(won, eco)}"
+    if line := bank.game_line(won - sum(p.staked for p in table), change):
+        totals += f"\n{line}"
+    blocks.append(totals)
     if past:
         blocks.append(_history_text(past))
     return "\n\n".join(blocks)
@@ -227,7 +237,7 @@ async def _is_nearby(app: AppContext, chat_id: int, message_id: int) -> bool:
     return (latest or 0) - message_id <= NEARBY
 
 
-async def _new_round(callback: CallbackQuery, app: AppContext) -> str:
+async def _new_round(callback: CallbackQuery, app: AppContext, old_round_id: int) -> str:
     msg = callback.message
     async with _lock:
         round_id, created = await _open(app, msg.chat.id, callback.from_user)
@@ -238,10 +248,26 @@ async def _new_round(callback: CallbackQuery, app: AppContext) -> str:
         await _show_table(callback.bot, app, round_id, reuse=msg.message_id if nearby else None)
     if not nearby:
         try:
-            await msg.edit_reply_markup(reply_markup=None)
+            await msg.edit_reply_markup(reply_markup=_finished_keyboard(old_round_id, again=False))
         except TelegramAPIError:
             pass
     return "Стіл відкрито!"
+
+
+async def _close_result(callback: CallbackQuery, app: AppContext) -> str:
+    """Delete a finished table. Anyone may do it: the money is settled already."""
+    msg = callback.message
+    async with _lock:
+        async with app.sessionmaker() as session:
+            rnd = await roulette.active_round(session, msg.chat.id)
+        if rnd is not None and rnd.message_id == msg.message_id:  # a new round has just reused this message
+            return "Тут уже йде новий раунд"
+        try:
+            await callback.bot.delete_message(msg.chat.id, msg.message_id)
+        except TelegramAPIError as err:
+            log.warning("Can't delete a roulette result: %s", err)
+            return "Не вдалося видалити повідомлення"
+    return "Закрито"
 
 
 @router.callback_query(RouletteCb.filter())
@@ -263,9 +289,12 @@ async def roulette_button(callback: CallbackQuery, callback_data: RouletteCb, ap
         _chips[key] = int(value)
         await callback.answer(f"🪙 Твоя фішка: {value}")
         return
+    if action == "close":
+        await callback.answer(await _close_result(callback, app))
+        return
     try:
         if action == "new":
-            await callback.answer(await _new_round(callback, app))
+            await callback.answer(await _new_round(callback, app, callback_data.round_id))
             return
         async with _lock, app.sessionmaker() as session:
             await _check_player(session, chat_id, user, app)
@@ -318,18 +347,20 @@ async def _finish(app: AppContext, round_id: int) -> None:
     async with _lock, app.sessionmaker() as session:
         rnd = await session.get(RouletteRound, round_id)
         past = await roulette.history(session, rnd.chat_id)
-        table = await roulette.settle(session, rnd, app.config.economy)
+        table, change = await roulette.settle(session, rnd, app.config.economy)
         await session.commit()
-    kb = _again_keyboard(round_id)
+    kb = _finished_keyboard(round_id)
     if not table:
         await _edit(app.bot, rnd, "🎯 <b>Рулетка</b>\n\nНіхто не поставив — стіл закрито", kb)
         return
     # the money is settled already, the rest is only the show; don't hold up the job
-    run_background(_show_result(app, rnd, table, past))
+    run_background(_show_result(app, rnd, table, change, past))
 
 
-async def _show_result(app: AppContext, rnd: RouletteRound, table: list[roulette.Player], past: list[int]) -> None:
-    kb = _again_keyboard(rnd.id)
+async def _show_result(
+    app: AppContext, rnd: RouletteRound, table: list[roulette.Player], change: int, past: list[int]
+) -> None:
+    kb = _finished_keyboard(rnd.id)
     await _edit(
         app.bot,
         rnd,
@@ -337,7 +368,7 @@ async def _show_result(app: AppContext, rnd: RouletteRound, table: list[roulette
         _spinning_keyboard(rnd.id),
     )
     await asyncio.sleep(SUSPENSE)
-    text = _result_text(rnd, table, past, app)
+    text = _result_text(rnd, table, change, past, app)
     if not await _edit(app.bot, rnd, text, kb):
         try:
             await app.bot.send_message(rnd.chat_id, text, reply_markup=kb)
