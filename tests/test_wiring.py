@@ -43,6 +43,8 @@ async def test_app_wiring(sessionmaker, app_config):
         "blackjack",
         "bank",
         "bank_catchup",
+        "debt_remind_0",
+        "debt_remind_1",
         "box",
         "debts",
         "missed_titles",

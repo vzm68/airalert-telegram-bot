@@ -18,7 +18,7 @@ from bot.db import create_engine_and_sessionmaker
 from bot.db.migrate import upgrade_db
 from bot.digest import send_digest
 from bot.handlers import build_router
-from bot.handlers.bank import collect_debts, open_banks
+from bot.handlers.bank import collect_debts, open_banks, remind_debtors
 from bot.handlers.blackjack import blackjack_tick
 from bot.handlers.box import box_tick
 from bot.handlers.common import COMMANDS
@@ -105,6 +105,9 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
     sched.add_job(send_due_reminders, "interval", seconds=15, args=[app], id="reminders")
     for i, t in enumerate(cfg.games.lottery.remind_times):
         sched.add_job(remind_lottery, "cron", hour=t.hour, minute=t.minute, args=[app], id=f"lottery_remind_{i}",
+                      misfire_grace_time=300)  # fmt: skip
+    for i, t in enumerate(cfg.bank.remind_times):
+        sched.add_job(remind_debtors, "cron", hour=t.hour, minute=t.minute, args=[app, i], id=f"debt_remind_{i}",
                       misfire_grace_time=300)  # fmt: skip
     for i, t in enumerate(cfg.wheel.times):
         sched.add_job(start_rounds, "cron", hour=t.hour, minute=t.minute, args=[app], id=f"wheel_{i}",

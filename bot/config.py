@@ -143,6 +143,7 @@ class BankConfig(BaseModel):
     )
     max_share: float = Field(default=0.5, gt=0, le=1)  # one loan takes at most this share of the bank
     loan_days: int = Field(default=7, ge=1)
+    remind_times: list[dtime] = Field(default_factory=lambda: [dtime(12), dtime(19)])  # reminders for debtors
     overdue_penalty: int = Field(default=2, ge=0)  # reputation per day after that, never below 0
     deposit_weekly: float = Field(default=0.1, ge=0)  # interest for 7 days, added every night
     max_deposit: int = Field(default=300, ge=1)

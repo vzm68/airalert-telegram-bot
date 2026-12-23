@@ -144,3 +144,28 @@ async def test_discord_command(env):  # noqa: F811
     bridge.error = "неправильний DISCORD_TOKEN"
     await say(ANNA, "/ds")
     assert "неправильний DISCORD_TOKEN" in bot.texts()[-1]
+
+
+async def test_login_is_retried(monkeypatch):
+    """Discord may answer 503 just when the bot starts: the real client must survive a second start."""
+    import discord
+
+    from bot.services import discord_watch
+
+    async def send(text):
+        pass
+
+    monkeypatch.setattr(discord_watch, "RETRY_DELAYS", (0,))
+    bridge = discord_watch.DiscordBridge("token", DiscordConfig(), send)
+    tries = []
+
+    async def static_login(token):
+        tries.append(bridge.client.is_closed())
+        if len(tries) < 3:
+            raise discord.DiscordException("503")
+        raise discord.LoginFailure("a wrong token is final")
+
+    monkeypatch.setattr(bridge.client.http, "static_login", static_login)
+    await bridge._run()
+    assert tries == [False, False, False] and "DISCORD_TOKEN" in bridge.error
+    await bridge.close()

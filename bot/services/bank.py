@@ -218,36 +218,46 @@ async def borrow(
     return loan, member
 
 
-async def _take_debt(session: AsyncSession, loan: Loan, eco: EconomyConfig) -> Member:
+async def _take_debt(session: AsyncSession, loan: Loan, amount: int, eco: EconomyConfig) -> Member:
+    """`loan.debt` is what is still left; the loan is over when nothing is."""
     member = await change_balance(
-        session, loan.chat_id, loan.user_id, -loan.debt, "loan_repay", start_balance=eco.start_balance
+        session, loan.chat_id, loan.user_id, -amount, "loan_repay", start_balance=eco.start_balance
     )
-    await deposit(session, loan.chat_id, loan.debt)
-    loan.repaid_at = datetime.now(UTC)
+    await deposit(session, loan.chat_id, amount)
+    loan.debt -= amount
+    if not loan.debt:
+        loan.repaid_at = datetime.now(UTC)
     return member
 
 
-async def repay(session: AsyncSession, chat_id: int, user_id: int, eco: EconomyConfig) -> tuple[Loan, Member]:
-    """Give the debt back by hand, without waiting for the reserve."""
+async def repay(
+    session: AsyncSession, chat_id: int, user_id: int, amount: int | None, eco: EconomyConfig
+) -> tuple[int, Loan, Member]:
+    """Give back `amount` (None = the whole debt) without waiting for the reserve; returns what was paid."""
     member = await ensure_member(session, chat_id, user_id, eco.start_balance)
     loan = await active_loan(session, chat_id, user_id)
     if loan is None:
         raise EconomyError("Ти нічого не винен(на) банку")
-    if member.balance < loan.debt:
-        raise EconomyError(f"Борг {money(loan.debt, eco)}, а в тебе {money(member.balance, eco)}")
-    return loan, await _take_debt(session, loan, eco)
+    if amount is not None and amount < 1:
+        raise EconomyError("Сума має бути більшою за нуль")
+    paid = loan.debt if amount is None else min(amount, loan.debt)
+    if member.balance < paid:
+        hint = f". Можна частинами: <code>/repay {member.balance}</code>" if member.balance > 0 else ""
+        raise EconomyError(f"Борг {money(loan.debt, eco)}, а в тебе {money(member.balance, eco)}{hint}")
+    return paid, loan, await _take_debt(session, loan, paid, eco)
 
 
 async def collect(
     session: AsyncSession, chat_id: int, cfg: BankConfig, eco: EconomyConfig
-) -> list[tuple[Loan, Member]]:
-    """Take the debts of everybody who can afford it and still keeps the reserve."""
+) -> list[tuple[int, Loan, Member]]:
+    """Take the debts of everybody who can afford it and still keeps the reserve: (paid, loan, member)."""
     collected = []
     for loan in await active_loans(session, chat_id):
         member = await ensure_member(session, chat_id, loan.user_id, eco.start_balance)
         await session.refresh(loan)  # ensure_member has just taken the write lock: nobody else changes it now
         if loan.repaid_at is None and member.balance >= collect_from(loan.amount, loan.debt, cfg):
-            collected.append((loan, await _take_debt(session, loan, eco)))
+            paid = loan.debt
+            collected.append((paid, loan, await _take_debt(session, loan, paid, eco)))
     return collected
 
 

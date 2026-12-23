@@ -47,6 +47,7 @@ min_capital = 50
 daily_support = 1            # while the bank has less than that: +1 per member who wrote during the day
 max_share = 0.5              # one loan takes at most this share of the bank
 loan_days = 7
+remind_times = ["12:00", "19:00"]  # reminders for debtors; [] = off
 overdue_penalty = 2          # reputation per day after that, never below 0
 deposit_weekly = 0.1         # interest for 7 days, added every night
 max_deposit = 300

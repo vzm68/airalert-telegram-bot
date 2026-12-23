@@ -12,10 +12,13 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from itertools import chain, repeat
 
 from bot.config import DiscordConfig
 
 log = logging.getLogger(__name__)
+
+RETRY_DELAYS = (10, 30, 60, 300)  # seconds; the last one repeats
 
 
 @dataclass
@@ -249,20 +252,25 @@ class DiscordBridge:
 
         # certifi CA bundle, same as bot.services.http (macOS python.org builds have no system certs)
         ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-        self.client.http.connector = aiohttp.TCPConnector(limit=0, ssl=ssl_ctx)
-        try:
-            await self.client.start(self.token)  # reconnects by itself on network errors
-        except self._discord.LoginFailure:
-            self.error = "неправильний DISCORD_TOKEN"
-            log.error("Discord: invalid token")
-        except self._discord.PrivilegedIntentsRequired:
-            self.error = "у Developer Portal не увімкнено Presence Intent / Server Members Intent"
-            log.error("Discord: privileged intents are not enabled")
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:  # noqa: BLE001
-            self.error = str(err) or type(err).__name__
-            log.exception("Discord client stopped")
+        for delay in chain(RETRY_DELAYS, repeat(RETRY_DELAYS[-1])):
+            self.client.http.connector = aiohttp.TCPConnector(limit=0, ssl=ssl_ctx)
+            try:
+                await self.client.start(self.token)  # once logged in, reconnects by itself on network errors
+                return
+            except self._discord.LoginFailure:
+                self.error = "неправильний DISCORD_TOKEN"
+                log.error("Discord: invalid token")
+                return
+            except self._discord.PrivilegedIntentsRequired:
+                self.error = "у Developer Portal не увімкнено Presence Intent / Server Members Intent"
+                log.error("Discord: privileged intents are not enabled")
+                return
+            except Exception as err:  # noqa: BLE001 - e.g. Discord itself is down during the login
+                self.error = "Discord тимчасово недоступний, пробую ще"
+                log.warning("Discord client stopped, next try in %s s: %r", delay, err)
+            await self.client.close()  # the session can't be reused
+            await asyncio.sleep(delay)
+            self.client.clear()
 
     async def close(self) -> None:
         if not self.client.is_closed():

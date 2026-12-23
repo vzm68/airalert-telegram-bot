@@ -47,16 +47,26 @@ async def test_loan_life(sessionmaker):
         await community.change_balance(s, CHAT_ID, 1, 9, "test", start_balance=10)  # 69: one short of 60 + 10
         assert await bank.collect(s, CHAT_ID, CFG, ECO) == []
         await community.change_balance(s, CHAT_ID, 1, 1, "test", start_balance=10)
-        ((loan, member),) = await bank.collect(s, CHAT_ID, CFG, ECO)
-        assert (member.balance, await bank.balance(s, CHAT_ID)) == (10, 80) and loan.repaid_at
+        ((paid, loan, member),) = await bank.collect(s, CHAT_ID, CFG, ECO)
+        assert (paid, member.balance, await bank.balance(s, CHAT_ID)) == (60, 10, 80) and loan.repaid_at
         assert await bank.collect(s, CHAT_ID, CFG, ECO) == []
         await bank.ensure_no_debt(s, CHAT_ID, 1, ECO)
 
         await bank.borrow(s, CHAT_ID, 1, 50, CFG, ECO)  # by hand: the debt itself is enough
-        _, member = await bank.repay(s, CHAT_ID, 1, ECO)
+        paid, loan, member = await bank.repay(s, CHAT_ID, 1, 20, ECO)
+        assert (paid, loan.debt, member.balance, await bank.balance(s, CHAT_ID)) == (20, 40, 40, 50)
+        assert loan.repaid_at is None
+        await community.change_balance(s, CHAT_ID, 1, 9, "test", start_balance=10)  # 49: one short of 40 + 10
+        assert await bank.collect(s, CHAT_ID, CFG, ECO) == []
+        await community.change_balance(s, CHAT_ID, 1, -19, "test", start_balance=10)
+        with pytest.raises(EconomyError, match="/repay 30"):  # the whole debt is too much
+            await bank.repay(s, CHAT_ID, 1, None, ECO)
+        await community.change_balance(s, CHAT_ID, 1, 10, "test", start_balance=10)
+        paid, loan, member = await bank.repay(s, CHAT_ID, 1, 100, ECO)  # never more than the debt
+        assert paid == 40 and loan.repaid_at
         assert (member.balance, await bank.balance(s, CHAT_ID)) == (0, 90)
         with pytest.raises(EconomyError, match="нічого не винен"):
-            await bank.repay(s, CHAT_ID, 1, ECO)
+            await bank.repay(s, CHAT_ID, 1, None, ECO)
 
 
 async def test_losses_and_fees_go_to_the_bank(sessionmaker, monkeypatch):
@@ -174,7 +184,7 @@ async def test_bank_panel_and_collection(env, sessionmaker):  # noqa: F811
     await say(ANNA, "/loan 50")
     assert "Позика 50" in bot.texts()[-1]
     await say(ANNA, "/repay")
-    assert "Борг 60" in bot.texts()[-1] and await balance_of(sessionmaker, ANNA) == 5
+    assert "Повернуто 60" in bot.texts()[-1] and await balance_of(sessionmaker, ANNA) == 5
 
 
 async def test_bank_pays_the_winnings(sessionmaker):
@@ -312,3 +322,54 @@ async def test_deposit_buttons(env, sessionmaker):  # noqa: F811
     assert "на депозиті 6" in bot.texts()[-1]
     await bot.press(ANNA, msg, button(call, "Зняти депозит"))
     assert await balance_of(sessionmaker, ANNA) == 10
+
+
+async def test_repay_in_parts(env, sessionmaker):  # noqa: F811
+    bot, say, _ = env
+    handlers._asked_repay.clear()
+    await say(ANNA, "привіт")
+    async with sessionmaker() as s:
+        s.add(Loan(chat_id=CHAT.id, user_id=ANNA.id, amount=50, debt=60))
+        (await s.get(Member, (CHAT.id, ANNA.id))).balance = 40
+        await s.commit()
+    await say(ANNA, "/repay трохи")
+    assert "Формат" in bot.texts()[-1]
+    await say(ANNA, "/repay 15")
+    assert "Повернуто 15" in bot.texts()[-1] and "лишилося 45" in bot.texts()[-1]
+    await say(ANNA, "/bank")
+    call = last_sent(bot)
+    msg = as_sent(bot, call)
+    assert "Аня — 45, до" in call.text
+    await bot.press(ANNA, msg, button(call, "Повернути борг"))
+    assert "віддати всі 25" in bot.calls[-1].text and await balance_of(sessionmaker, ANNA) == 25
+    await bot.press(ANNA, msg, button(call, "Повернути борг"))
+    assert await balance_of(sessionmaker, ANNA) == 0 and "Аня — 20, до" in bot.calls[-1].text
+    async with sessionmaker() as s:
+        (await s.get(Member, (CHAT.id, ANNA.id))).balance = 22
+        await s.commit()
+    await bot.press(ANNA, msg, button(call, "Повернути борг"))  # enough: one tap
+    assert await balance_of(sessionmaker, ANNA) == 2 and "Боржники" not in bot.calls[-1].text
+
+
+async def test_debtors_are_reminded(env, sessionmaker):  # noqa: F811
+    bot, say, _ = env
+    app = env_app(bot)
+    for user in (ANNA, BOHDAN):
+        await say(user, "привіт")
+    await handlers.remind_debtors(app, 0)
+    assert not bot.calls  # nobody owes anything
+    now = datetime.now(UTC)
+    async with sessionmaker() as s:
+        s.add(Loan(chat_id=CHAT.id, user_id=ANNA.id, amount=50, debt=60, taken_at=now - timedelta(days=9)))
+        s.add(Loan(chat_id=CHAT.id, user_id=BOHDAN.id, amount=5, debt=6, taken_at=now))
+        await s.commit()
+    await handlers.remind_debtors(app, 0)
+    await handlers.remind_debtors(app, 1)
+    first, second = bot.texts()
+    assert first.splitlines()[2] != second.splitlines()[2]  # different texts on the same day
+    assert (
+        "Аня</a> — 60 калетів 💩, ⏰ <b>прострочено</b>" in first and "Богдан</a> — 6 калетів 💩, сплатити до" in first
+    )
+    call = last_sent(bot)
+    await bot.press(BOHDAN, as_sent(bot, call), button(call, "Погасити"))
+    assert await balance_of(sessionmaker, BOHDAN) == 4

@@ -38,7 +38,7 @@ HELP = (
     "/daily бонус дня · /slot слот · /roulette рулетка (на число: <code>/bet 17 5</code>) · /blackjack блекджек · "
     "/lottery лотерея · /pole поле чудес · /duel дуель · /random розіграш · /shop магазин · "
     "/balance баланс · /pay переказ · "
-    "/bank банк (<code>/loan 30</code> позичити, <code>/repay</code> повернути, "
+    "/bank банк (<code>/loan 30</code> позичити, <code>/repay 20</code> повернути частину, "
     "<code>/deposit 30</code> на депозит, <code>/withdraw</code> зняти)\n\n"
     "💬 Без «/», просто словом: баланс, рейтинг, топ чату, топ дня, багаті, стата, рулетка, 21, слот, банк\n\n"
     "🔔 <b>Інше</b>\n"

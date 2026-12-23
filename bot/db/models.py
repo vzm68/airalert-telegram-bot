@@ -346,7 +346,7 @@ class Loan(Base):
     chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     amount: Mapped[int] = mapped_column(Integer)
-    debt: Mapped[int] = mapped_column(Integer)  # amount + interest
+    debt: Mapped[int] = mapped_column(Integer)  # what is still left of amount + interest
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     repaid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
