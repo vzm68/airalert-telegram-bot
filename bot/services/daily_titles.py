@@ -93,7 +93,7 @@ async def today_titles(session: AsyncSession, chat_id: int, day: date) -> list[t
     rows = await session.execute(
         select(DailyTitle, User)
         .join(User, User.id == DailyTitle.user_id)
-        .where(DailyTitle.chat_id == chat_id, DailyTitle.day == day)
+        .where(DailyTitle.chat_id == chat_id, DailyTitle.day == day, DailyTitle.removed.is_(False))
         .order_by(DailyTitle.created_at)
     )
     return [(t, u) for t, u in rows.all()]
@@ -102,7 +102,12 @@ async def today_titles(session: AsyncSession, chat_id: int, day: date) -> list[t
 async def titles_of(session: AsyncSession, chat_id: int, user_id: int, day: date) -> list[str]:
     rows = await session.scalars(
         select(DailyTitle.name)
-        .where(DailyTitle.chat_id == chat_id, DailyTitle.day == day, DailyTitle.user_id == user_id)
+        .where(
+            DailyTitle.chat_id == chat_id,
+            DailyTitle.day == day,
+            DailyTitle.user_id == user_id,
+            DailyTitle.removed.is_(False),
+        )
         .order_by(DailyTitle.created_at)
     )
     return list(rows.all())

@@ -82,7 +82,7 @@ async def box_tick(app: AppContext) -> None:
             left = [t for t in state["times"] if datetime.fromisoformat(t) > now]
             due = len(left) < len(state["times"])  # several missed while the bot was off = one box
             state["times"] = left
-            if due:
+            if due and not await bank.waiting(session, chat_id):  # a bank with a queue gives no presents
                 await _post(app, chat_id, state)
             if due or new_day:
                 await set_state(session, _key(chat_id), state)
@@ -94,6 +94,9 @@ async def box_cmd(message: Message, app: AppContext) -> None:
     """Admin: an extra box right now."""
     chat_id = message.chat.id
     async with _lock, app.sessionmaker() as session:
+        if await bank.waiting(session, chat_id):
+            await message.reply("🆘 Банк у скрутному становищі: спершу виплати вкладникам")
+            return
         state = {"day": None, "times": []} | (await get_state(session, _key(chat_id)) or {})
         await _post(app, chat_id, state)
         await set_state(session, _key(chat_id), state)

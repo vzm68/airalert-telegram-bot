@@ -121,6 +121,7 @@ async def test_missed_demotion_is_announced_later(env, sessionmaker, monkeypatch
 
     bot, say, react = env
     app = env_app(bot)
+    app.config.reputation.burst_votes = 0  # one member votes a lot here
     clock = [1000.0]
     monkeypatch.setattr(reactions.monotime, "monotonic", lambda: clock[0])
     posts = [await say(BOHDAN, str(i)) for i in range(8)]

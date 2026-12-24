@@ -307,6 +307,8 @@ async def apply_vote(
     day_start: datetime,
     daily_limit: int,
     start_balance: int,
+    burst_votes: int = 0,
+    burst_minutes: int = 5,
 ) -> VoteResult | None:
     """Set voter's vote on a message to value (-1, 0, +1). Returns the author's change or None."""
     author = await session.get(MessageAuthor, (chat_id, message_id))
@@ -323,6 +325,19 @@ async def apply_vote(
             .where(ReputationVote.voter_id == voter_id, ReputationVote.created_at >= day_start)
         )
         if (given_today or 0) >= daily_limit:
+            return None
+    if old == 0 and burst_votes:  # likes one after another for the same member are boosting
+        recent = await session.scalar(
+            select(func.count())
+            .select_from(ReputationVote)
+            .where(
+                ReputationVote.chat_id == chat_id,
+                ReputationVote.voter_id == voter_id,
+                ReputationVote.author_id == author.user_id,
+                ReputationVote.created_at > datetime.now(UTC) - timedelta(minutes=burst_minutes),
+            )
+        )
+        if (recent or 0) >= burst_votes:
             return None
 
     if value == 0:

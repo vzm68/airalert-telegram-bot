@@ -5,6 +5,7 @@ from aiogram.methods import EditMessageText
 
 from bot.config import BankConfig, EconomyConfig, LotteryConfig
 from bot.db.models import Loan, Member
+from bot.db.state import set_state
 from bot.handlers import bank as handlers
 from bot.handlers import games as games_handlers
 from bot.jobs import rewards
@@ -222,29 +223,81 @@ async def test_loan_limits(sessionmaker):
 async def test_deposit_interest(sessionmaker):
     async with sessionmaker() as s:
         await post(s, 1)
-        (await s.get(Member, (CHAT_ID, 1))).balance = 100
-        await bank.deposit(s, CHAT_ID, 3)
+        (await s.get(Member, (CHAT_ID, 1))).balance = 200
         with pytest.raises(EconomyError, match="Недостатньо"):
-            await bank.save(s, CHAT_ID, 1, 101, CFG, ECO)
-        savings, member = await bank.save(s, CHAT_ID, 1, 50, CFG, ECO)
-        assert (savings.amount, member.balance, await bank.balance(s, CHAT_ID)) == (50, 50, 3)
+            await bank.save(s, CHAT_ID, 1, 201, CFG, ECO)
+        savings, member = await bank.save(s, CHAT_ID, 1, 100, CFG, ECO)
+        assert (savings.amount, member.balance, await bank.balance(s, CHAT_ID)) == (100, 100, 100)  # in the till
         with pytest.raises(EconomyError, match="на депозиті"):  # no loan next to savings
             await bank.borrow(s, CHAT_ID, 1, 1, CFG, ECO)
 
         assert await bank.pay_interest(s, CHAT_ID, CFG) == 0 and savings.accrued == 0  # the first night: too fresh
-        assert sum([await bank.pay_interest(s, CHAT_ID, CFG) for _ in range(7)]) == 3  # 5 a week, the bank has only 3
-        assert (savings.amount, savings.earned, await bank.balance(s, CHAT_ID)) == (53, 3, 0)
-        await bank.deposit(s, CHAT_ID, 10)
-        assert await bank.pay_interest(s, CHAT_ID, CFG) == 2  # the rest is not forgotten
+        for _ in range(7):
+            await bank.pay_interest(s, CHAT_ID, CFG)
+        assert savings.earned == savings.amount - 100 == 15
+        assert await bank.balance(s, CHAT_ID) == 100  # only the promise grows
 
-        with pytest.raises(EconomyError, match="лише 55"):
-            await bank.withdraw(s, CHAT_ID, 1, 56, ECO)
-        taken, savings, member = await bank.withdraw(s, CHAT_ID, 1, None, ECO)
-        assert (taken, savings.amount, savings.bearing, member.balance) == (55, 0, 0, 105)
-        with pytest.raises(EconomyError, match="нічого немає"):
+        with pytest.raises(EconomyError, match="лише 115"):
+            await bank.withdraw(s, CHAT_ID, 1, 116, ECO)
+        asked, paid, savings, member = await bank.withdraw(s, CHAT_ID, 1, 40, ECO)
+        assert (asked, paid, savings.amount, savings.bearing, member.balance) == (40, 40, 75, 75, 140)
+        assert [(m.user_id, saved) for m, saved in await bank.richest(s, CHAT_ID, 5)] == [(1, 75)]
+
+
+async def test_bank_short_of_money(sessionmaker):
+    async with sessionmaker() as s:
+        for uid in (1, 2, 3):
+            await post(s, uid)
+            (await s.get(Member, (CHAT_ID, uid))).balance = 70
+        for uid in (1, 2):
+            await bank.save(s, CHAT_ID, uid, 70, CFG, ECO)
+        assert await bank.settle_game(s, CHAT_ID, 120) == -120  # somebody is very lucky: 20 are left
+
+        asked, paid, savings, member = await bank.withdraw(s, CHAT_ID, 1, None, ECO)
+        assert (asked, paid, savings.amount, savings.pending, member.balance) == (70, 20, 0, 50, 20)
+        with pytest.raises(EconomyError, match="вже в черзі"):
             await bank.withdraw(s, CHAT_ID, 1, None, ECO)
-        await bank.save(s, CHAT_ID, 1, 40, CFG, ECO)
-        assert [(m.user_id, saved) for m, saved in await bank.richest(s, CHAT_ID, 5)] == [(1, 40)]
+        with pytest.raises(EconomyError, match="дочекайся виплати"):
+            await bank.save(s, CHAT_ID, 1, 5, CFG, ECO)
+        with pytest.raises(EconomyError, match="скрутному"):
+            await bank.borrow(s, CHAT_ID, 3, 200, CFG, ECO)
+
+        await bank.deposit(s, CHAT_ID, 30)
+        asked, paid, *_ = await bank.withdraw(s, CHAT_ID, 2, 10, ECO)
+        assert (asked, paid) == (10, 0)  # not ahead of those who wait
+        assert await bank.pay_queue(s, CHAT_ID, ECO) == []  # the first one gets 30 of 50
+        assert (await bank.savings_of(s, CHAT_ID, 1)).pending == 20
+        await bank.deposit(s, CHAT_ID, 35)
+        assert [m.user_id for m in await bank.pay_queue(s, CHAT_ID, ECO)] == [1, 2]
+        assert (await s.get(Member, (CHAT_ID, 1))).balance == 70 and await bank.balance(s, CHAT_ID) == 5
+        assert not await bank.waiting(s, CHAT_ID) and await bank.pay_queue(s, CHAT_ID, ECO) == []
+
+
+async def test_queue_in_the_chat(env, sessionmaker):  # noqa: F811
+    bot, say, _ = env
+    app = env_app(bot)
+    await say(ANNA, "/deposit 10")
+    async with sessionmaker() as s:
+        await bank.settle_game(s, CHAT.id, 7)
+        await s.commit()
+    await say(ANNA, "/withdraw")
+    assert "скрутному становищі. Видано 3 з 10" in bot.texts()[-1] and "(7)" in bot.texts()[-1]
+    await say(ANNA, "/balance")
+    assert "На депозиті: 7" in bot.texts()[-1]
+    await say(ANNA, "/box")
+    assert "скрутному" in bot.texts()[-1]
+    await say(ANNA, "/bank")
+    call = last_sent(bot)
+    assert "Черга на виплату" in call.text and "1. Аня — 7" in call.text
+    assert not any("💸" in b.text for row in call.reply_markup.inline_keyboard for b in row)
+    async with sessionmaker() as s:
+        await bank.deposit(s, CHAT.id, 9)
+        await s.commit()
+    await handlers.collect_debts(app)
+    assert "банк нарешті повернув увесь депозит" in bot.texts()[-1] and await balance_of(sessionmaker, ANNA) == 10
+    count = len(bot.calls)
+    await handlers.collect_debts(app)
+    assert len(bot.calls) == count
 
 
 async def test_bank_grows_with_the_group(env, sessionmaker):  # noqa: F811
@@ -309,7 +362,8 @@ async def test_deposit_buttons(env, sessionmaker):  # noqa: F811
     call = last_sent(bot)
     msg = as_sent(bot, call)
     await bot.press(ANNA, msg, button(call, "📥 10"))
-    assert "На депозитах учасників: <b>10</b>" in bot.calls[-1].text and await balance_of(sessionmaker, ANNA) == 0
+    assert "Банк винен вкладникам: <b>10</b>" in bot.calls[-1].text and await balance_of(sessionmaker, ANNA) == 0
+    assert "Вкладники</b>\n• Аня — 10" in bot.calls[-1].text
     await say(ANNA, "/balance")
     assert "На депозиті: 10" in bot.texts()[-1]
     await say(ANNA, "/rich")
@@ -339,7 +393,9 @@ async def test_repay_in_parts(env, sessionmaker):  # noqa: F811
     await say(ANNA, "/bank")
     call = last_sent(bot)
     msg = as_sent(bot, call)
-    assert "Аня — 45, до" in call.text
+    assert "Аня — 45, до" in call.text and "Вкладники" not in call.text
+    await say(BOHDAN, "/rich")
+    assert "Аня — 25 (борг 45)" in bot.texts()[-1]
     await bot.press(ANNA, msg, button(call, "Повернути борг"))
     assert "віддати всі 25" in bot.calls[-1].text and await balance_of(sessionmaker, ANNA) == 25
     await bot.press(ANNA, msg, button(call, "Повернути борг"))
@@ -373,3 +429,41 @@ async def test_debtors_are_reminded(env, sessionmaker):  # noqa: F811
     call = last_sent(bot)
     await bot.press(BOHDAN, as_sent(bot, call), button(call, "Погасити"))
     assert await balance_of(sessionmaker, BOHDAN) == 4
+
+
+async def test_levy(env, sessionmaker):  # noqa: F811
+    bot, say, _ = env
+    app = env_app(bot)
+    tz, now = app.config.tz, datetime.now(app.config.tz)
+    noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
+    for _ in range(100):
+        assert 9 <= handlers._levy_moment(noon.replace(hour=0), app).hour < 23
+        assert handlers._levy_moment(noon, app) >= noon  # never in the past
+    assert handlers._levy_moment(noon.replace(hour=23, minute=30), app) is None
+
+    for user in (ANNA, BOHDAN):
+        await say(user, "привіт")
+    async with sessionmaker() as s:
+        for user, days, balance, debt in ((ANNA, 2, 41, 60), (BOHDAN, 9, 40, 8)):
+            s.add(Loan(chat_id=CHAT.id, user_id=user.id, amount=50, debt=debt, taken_at=now - timedelta(days=days)))
+            (await s.get(Member, (CHAT.id, user.id))).balance = balance
+        await s.commit()
+    count = len(bot.calls)
+    await handlers.levy_tick(app)  # only chooses the moment
+    assert len(bot.calls) == count and await balance_of(sessionmaker, ANNA) == 41
+    async with sessionmaker() as s:
+        await set_state(s, f"levy:{CHAT.id}", {"day": now.date().isoformat(), "at": (now - timedelta(1)).isoformat()})
+        await s.commit()
+    for _ in range(2):  # once a day
+        await handlers.levy_tick(app)
+        assert await balance_of(sessionmaker, ANNA) == 36  # 10% of 41, rounded up
+        assert await balance_of(sessionmaker, BOHDAN) == 32  # 25% is 10, but the debt is only 8
+        assert len(bot.calls) == count + 1
+    assert "Аня −5 (лишилося 55)" in bot.texts()[-1] and "Богдан −8 (борг закрито" in bot.texts()[-1]
+
+    async with sessionmaker() as s:
+        assert await bank.balance(s, CHAT.id) == 13
+        (await s.get(Member, (CHAT.id, ANNA.id))).balance = 0
+        assert await bank.levy(s, CHAT.id, now.date(), app.config.bank, ECO, tz) == []  # nothing to take
+        (await s.get(Member, (CHAT.id, ANNA.id))).balance = 50
+        assert await bank.levy(s, CHAT.id, now.date() - timedelta(days=2), app.config.bank, ECO, tz) == []  # just taken

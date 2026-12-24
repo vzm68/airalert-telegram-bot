@@ -145,7 +145,12 @@ class BankConfig(BaseModel):
     loan_days: int = Field(default=7, ge=1)
     remind_times: list[dtime] = Field(default_factory=lambda: [dtime(12), dtime(19)])  # reminders for debtors
     overdue_penalty: int = Field(default=2, ge=0)  # reputation per day after that, never below 0
-    deposit_weekly: float = Field(default=0.1, ge=0)  # interest for 7 days, added every night
+    # once a day, at a random moment, a share of the debtor's balance is taken towards the debt
+    levy: float = Field(default=0.1, ge=0, le=1)  # 0 = off
+    levy_overdue: float = Field(default=0.25, ge=0, le=1)
+    levy_from: dtime = dtime(9, 0)
+    levy_to: dtime = dtime(23, 0)
+    deposit_weekly: float = Field(default=0.15, ge=0)  # interest for 7 days, added every night
     max_deposit: int = Field(default=300, ge=1)
 
 
@@ -184,7 +189,10 @@ class ReputationConfig(BaseModel):
     )
     negative: list[str] = Field(default_factory=lambda: ["👎", "💩", "🤡", "🤮"])
     # how many reputation votes one member can give per day (0 = unlimited)
-    daily_limit: int = Field(default=20, ge=0)
+    daily_limit: int = Field(default=40, ge=0)
+    # against boosting: this many votes for the same member within the window count, the rest are ignored
+    burst_votes: int = Field(default=4, ge=0)  # 0 = off
+    burst_minutes: int = Field(default=5, ge=1)
     # nightly rating for yesterday's messages: places 1, 2, 3..., then everyone else who wrote anything
     daily_rewards: list[int] = Field(default_factory=lambda: [10, 5, 3])
     active_reward: int = Field(default=1, ge=0)
@@ -264,6 +272,8 @@ class GiveawayConfig(BaseModel):
 
 
 class DailyTitlesConfig(BaseModel):
+    price: int = Field(default=1, ge=0)  # paid to the bank by whoever starts a new title
+    remove_price: int = Field(default=2, ge=0)  # paid by the holder to get rid of it
     max_per_user: int = Field(default=5, ge=1)  # new titles one member may start per day
     candidate_days: int = Field(default=7, ge=1)  # only members who wrote in the last N days can be picked
     max_length: int = Field(default=40, ge=3)

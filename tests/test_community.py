@@ -255,3 +255,30 @@ def test_emoji_only_messages_are_not_counted():
     for text in ("ок 😂", "😂 lol", "5", "так"):
         assert is_counted(Message(**base, text=text)), text
     assert not is_counted(Message(**base, dice=Dice(emoji="🎲", value=3)))
+
+
+async def test_boosting_one_member_is_paused(sessionmaker):
+    from sqlalchemy import update
+
+    from bot.db.models import ReputationVote
+
+    now = datetime.now(UTC)
+
+    async with sessionmaker() as s:
+        await post(s, 1, n=8)  # messages 1000..1007
+        await post(s, 3)  # 3000
+
+        async def vote(message_id, voter=2, value=1):
+            return await community.apply_vote(
+                s, chat_id=CHAT, message_id=message_id, voter_id=voter, value=value, start_balance=10,
+                day_start=now - timedelta(hours=1), daily_limit=20, burst_votes=4, burst_minutes=5,
+            )  # fmt: skip
+
+        assert all([await vote(m) for m in range(1000, 1004)])
+        assert await vote(1004) is None and (await s.get(Member, (CHAT, 1))).reputation == 4
+        assert await vote(1004, value=0) is None  # taking an ignored reaction back changes nothing
+        assert await vote(3000) and await vote(1004, voter=3)  # other people are not affected
+        assert (await vote(1000, value=-1)).delta == -2  # changing one's mind is always possible
+
+        await s.execute(update(ReputationVote).values(created_at=now - timedelta(minutes=6)))
+        assert await vote(1005)  # the pause is over

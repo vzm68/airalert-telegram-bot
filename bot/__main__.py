@@ -18,7 +18,7 @@ from bot.db import create_engine_and_sessionmaker
 from bot.db.migrate import upgrade_db
 from bot.digest import send_digest
 from bot.handlers import build_router
-from bot.handlers.bank import collect_debts, open_banks, remind_debtors
+from bot.handlers.bank import collect_debts, levy_tick, open_banks, remind_debtors
 from bot.handlers.blackjack import blackjack_tick
 from bot.handlers.box import box_tick
 from bot.handlers.common import COMMANDS
@@ -116,6 +116,7 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
     sched.add_job(roulette_tick, "interval", seconds=2, args=[app], id="roulette")
     sched.add_job(blackjack_tick, "interval", seconds=2, args=[app], id="blackjack")
     sched.add_job(box_tick, "interval", seconds=20, args=[app], id="box")
+    sched.add_job(levy_tick, "interval", seconds=30, args=[app], id="levy")
     sched.add_job(collect_debts, "interval", seconds=15, args=[app], id="debts")
     sched.add_job(announce_missed_titles, "interval", seconds=30, args=[app], id="missed_titles")
     sched.add_job(heartbeat, "interval", seconds=30, id="heartbeat")

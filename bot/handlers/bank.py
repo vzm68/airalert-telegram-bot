@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import random
 import time
 from datetime import datetime
 
@@ -16,6 +17,7 @@ from aiogram.types import User as TgUser
 
 from bot.context import AppContext
 from bot.db.models import User
+from bot.db.state import get_state, set_state
 from bot.filters import AllowedCallback
 from bot.handlers.games import alert_text, delete_quietly, first_int
 from bot.services import bank, community
@@ -29,7 +31,7 @@ router.callback_query.filter(AllowedCallback())
 group_only = F.chat.type.in_({"group", "supergroup"})
 
 CONFIRM_SECONDS = 30
-MAX_DEBTORS = 15
+MAX_DEBTORS = 15  # and depositors
 _asked: dict[tuple[int, int], tuple[int, float]] = {}  # (chat, user) -> (amount, when): a loan needs a second tap
 _asked_repay: dict[tuple[int, int], tuple[int, float]] = {}  # the same for giving back a part of the debt
 
@@ -60,17 +62,35 @@ async def panel(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardMarku
     async with app.sessionmaker() as session:
         available = await bank.balance(session, chat_id)
         loans = await bank.active_loans(session, chat_id)
-        names = {x.user_id: (await session.get(User, x.user_id)).display_name for x in loans[:MAX_DEBTORS]}
-        saved = await bank.total_savings(session, chat_id)
+        savings = await bank.all_savings(session, chat_id)
+        queue = await bank.waiting(session, chat_id)
+        shown = [*loans[:MAX_DEBTORS], *savings[:MAX_DEBTORS], *queue[:MAX_DEBTORS]]
+        names = {x.user_id: (await session.get(User, x.user_id)).display_name for x in shown}
+    owed = sum(x.amount for x in savings) + sum(x.pending for x in queue)
     blocks = [
         f"🏦 <b>Банк чату</b>\n\nУ касі: <b>{money(available, eco)}</b>"
-        + (f"\nНа депозитах учасників: <b>{saved}</b>" if saved else ""),
+        + (f"\nБанк винен вкладникам: <b>{owed}</b>" if owed else ""),
         "Сюди йде все, що програно в іграх, комісії та покупки в магазині. Звідси платяться виграші",
         f"💸 <b>Позика</b> на {cfg.loan_days} дн. з комісією {cfg.interest:.0%}. Борг забереться сам, "
         f"щойно на балансі вистачить на нього і ще {cfg.reserve:.0%} запасу. З боргом не можна робити перекази"
         + (f", за прострочення −{cfg.overdue_penalty} репутації щодня" if cfg.overdue_penalty else ""),
-        f"📥 <b>Депозит</b>: +{cfg.deposit_weekly:.0%} за тиждень, забрати можна будь-коли",
+        f"✂️ Раз на день у випадковий час банк списує в рахунок боргу {cfg.levy:.0%} балансу, "
+        f"а з прострочених {cfg.levy_overdue:.0%}",
+        f"📥 <b>Депозит</b>: +{cfg.deposit_weekly:.0%} за тиждень. Вклади працюють у касі, тож якщо вона порожня, "
+        "виплати доведеться почекати в черзі",
     ]
+    if queue:
+        lines = [f"{i}. {html.escape(names[x.user_id])} — {x.pending}" for i, x in enumerate(queue[:MAX_DEBTORS], 1)]
+        if len(queue) > MAX_DEBTORS:
+            lines.append(f"…і ще {len(queue) - MAX_DEBTORS}")
+        blocks.append(
+            "🆘 <b>Банк у скрутному становищі</b>\nЧерга на виплату, позик і скриньок поки немає:\n" + "\n".join(lines)
+        )
+    if savings:
+        lines = [f"• {html.escape(names[x.user_id])} — {x.amount}" for x in savings[:MAX_DEBTORS]]
+        if len(savings) > MAX_DEBTORS:
+            lines.append(f"…і ще {len(savings) - MAX_DEBTORS}")
+        blocks.append("💼 <b>Вкладники</b>\n" + "\n".join(lines))
     if loans:
         today, lines = datetime.now(app.config.tz).date(), []
         for x in loans[:MAX_DEBTORS]:
@@ -80,13 +100,13 @@ async def panel(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardMarku
         if len(loans) > MAX_DEBTORS:
             lines.append(f"…і ще {len(loans) - MAX_DEBTORS}")
         blocks.append("📒 <b>Боржники</b>\n" + "\n".join(lines))
-    amounts = [a for a in cfg.amounts if a <= bank.loanable(available, cfg)]
+    amounts = [] if queue else [a for a in cfg.amounts if a <= bank.loanable(available, cfg)]
     if amounts:
         blocks.append(
             "Будь-яка сума: <code>/loan 30</code>, <code>/deposit 30</code>, <code>/withdraw 30</code>, "
             "борг частинами: <code>/repay 20</code>"
         )
-    else:
+    elif not queue:
         blocks.append("Поки що позичати майже нічого: чекаємо, доки хтось програє 😏")
 
     def button(text: str, action: str, amount: int = 0) -> InlineKeyboardButton:
@@ -184,9 +204,14 @@ async def _withdraw(app: AppContext, chat_id: int, user: TgUser, amount: int | N
     eco = app.config.economy
     async with app.sessionmaker() as session:
         await community.touch_user(session, user)
-        taken, savings, member = await bank.withdraw(session, chat_id, user.id, amount, eco)
+        asked, paid, savings, member = await bank.withdraw(session, chat_id, user.id, amount, eco)
         await session.commit()
-    return f"📤 Знято {money(taken, eco)}, на депозиті {savings.amount}. Баланс: {member.balance}"
+    if paid < asked:
+        return (
+            f"🆘 Зараз банк у скрутному становищі. Видано {paid} з {asked}. "
+            f"Решта ({savings.pending}) надійде, щойно в касі будуть кошти. Баланс: {member.balance}"
+        )
+    return f"📤 Знято {money(asked, eco)}, на депозиті {savings.amount}. Баланс: {member.balance}"
 
 
 async def _my_account(app: AppContext, chat_id: int, user: TgUser) -> str:
@@ -201,6 +226,8 @@ async def _my_account(app: AppContext, chat_id: int, user: TgUser) -> str:
     lines = [f"💰 Баланс: {member.balance}"]
     if savings:
         lines.append(f"📥 Депозит: {savings.amount} (зароблено {savings.earned})")
+        if savings.pending:
+            lines.append(f"⏳ У черзі на виплату: {savings.pending}")
     if loan:
         lines.append(f"🏦 Борг: {loan.debt} до {bank.due_day(loan, cfg, app.config.tz):%d.%m}")
     lines.append(f"💸 Ліміт позики: {bank.limit_for(member.reputation, cfg)} (репутація {member.reputation:+d})")
@@ -337,8 +364,47 @@ async def remind_debtors(app: AppContext, slot: int) -> None:
             log.warning("Failed to remind debtors in %s: %s", chat_id, err)
 
 
+def _levy_moment(now: datetime, app: AppContext) -> datetime | None:
+    """A random moment in what is left of the day's window."""
+    cfg = app.config.bank
+    start = max(now, datetime.combine(now.date(), cfg.levy_from, now.tzinfo))
+    end = datetime.combine(now.date(), cfg.levy_to, now.tzinfo)
+    return start + (end - start) * random.random() if start < end else None
+
+
+async def levy_tick(app: AppContext) -> None:
+    """Once a day, when nobody expects it, take a part of every debt."""
+    cfg, eco, now = app.config.bank, app.config.economy, datetime.now(app.config.tz)
+    for chat_id in app.settings.chats:
+        async with app.sessionmaker() as session:
+            key = f"levy:{chat_id}"  # {"day": today, "at": the moment, None = nothing more today}
+            state = await get_state(session, key) or {}
+            if state.get("day") != now.date().isoformat():
+                at = _levy_moment(now, app)
+                await set_state(session, key, {"day": now.date().isoformat(), "at": at and at.isoformat()})
+                await session.commit()
+                continue
+            if not state["at"] or datetime.fromisoformat(state["at"]) > now:
+                continue
+            taken = await bank.levy(session, chat_id, now.date(), cfg, eco, app.config.tz)
+            await set_state(session, key, state | {"at": None})
+            lines = [
+                f"• {html.escape(member.user.display_name)} −{paid} "
+                + (f"(лишилося {loan.debt})" if loan.debt else "(борг закрито ✅)")
+                for paid, loan, member in taken
+            ]
+            await session.commit()
+        if lines:
+            try:
+                await app.bot.send_message(
+                    chat_id, "🏦 <b>Списано в рахунок боргу</b>\n" + "\n".join(lines), disable_notification=True
+                )
+            except TelegramAPIError as err:
+                log.warning("Failed to announce a levy in %s: %s", chat_id, err)
+
+
 async def collect_debts(app: AppContext) -> None:
-    """Whoever has earned enough gives the loan back, wherever the kalets came from."""
+    """Whoever has earned enough gives the loan back, and the bank pays those who wait for their savings."""
     cfg, eco = app.config.bank, app.config.economy
     for chat_id in app.settings.chats:
         async with app.sessionmaker() as session:
@@ -349,6 +415,10 @@ async def collect_debts(app: AppContext) -> None:
                     f"🏦 {name} повертає банку <b>{money(paid, eco)}</b> "
                     f"і закриває позику на {loan.amount}. Баланс: {member.balance}"
                 )
+            # parts are paid silently, otherwise every lost kalet would be a message
+            for member in await bank.pay_queue(session, chat_id, eco):
+                name = html.escape(member.user.display_name)
+                lines.append(f"🏦 {name}: банк нарешті повернув увесь депозит. Баланс: {member.balance}")
             await session.commit()
         if lines:
             try:

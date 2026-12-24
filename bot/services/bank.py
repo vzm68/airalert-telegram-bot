@@ -1,5 +1,5 @@
 """The bank of a group: everything lost in games, fees and shop spending goes there; it pays game winnings,
-loans and interest on deposits.
+loans and interest on deposits. Deposits are in the same till, so the bank may be short of money for a while.
 
 All functions take an open AsyncSession; callers commit.
 """
@@ -117,7 +117,8 @@ async def open_bank(session: AsyncSession, chat_id: int, today: date, cfg: BankC
 
 async def support(session: AsyncSession, chat_id: int, day: date, cfg: BankConfig) -> None:
     """A poor bank gets a little for everyone who wrote on `day`, up to the capital a group of this size needs."""
-    missing = await _capital(session, chat_id, day, cfg) - await balance(session, chat_id)
+    own = await balance(session, chat_id) - sum(x.total for x in await _deposits(session, chat_id))
+    missing = await _capital(session, chat_id, day, cfg) - own
     wrote = (await chat_stats(session, chat_id, day)).active_today
     await deposit(session, chat_id, min(missing, wrote * cfg.daily_support))
 
@@ -182,8 +183,10 @@ async def check_loan(
     member = await ensure_member(session, chat_id, user_id, eco.start_balance)
     if loan := await active_loan(session, chat_id, user_id):
         raise EconomyError(f"Ти вже винен(на) банку {money(loan.debt, eco)}. Спершу поверни борг: /repay")
-    if (savings := await savings_of(session, chat_id, user_id)) and savings.amount:
-        raise EconomyError(f"У тебе {money(savings.amount, eco)} на депозиті. Спершу зніми їх: /withdraw")
+    if (savings := await savings_of(session, chat_id, user_id)) and savings.total:
+        raise EconomyError(f"У тебе {money(savings.total, eco)} на депозиті. Спершу зніми їх: /withdraw")
+    if await waiting(session, chat_id):
+        raise EconomyError("Банк у скрутному становищі: спершу виплати вкладникам, позик поки немає")
     limit = limit_for(member.reputation, cfg)
     if amount > limit:
         raise EconomyError(
@@ -261,6 +264,22 @@ async def collect(
     return collected
 
 
+async def levy(
+    session: AsyncSession, chat_id: int, today: date, cfg: BankConfig, eco: EconomyConfig, tz: tzinfo
+) -> list[tuple[int, Loan, Member]]:
+    """Take a share of every debtor's balance: (paid, loan, member). A loan taken today is left alone."""
+    taken = []
+    for loan in await active_loans(session, chat_id):
+        member = await ensure_member(session, chat_id, loan.user_id, eco.start_balance)
+        await session.refresh(loan)  # ensure_member has just taken the write lock: nobody else changes it now
+        if loan.repaid_at is not None or as_utc(loan.taken_at).astimezone(tz).date() >= today:
+            continue
+        share = cfg.levy_overdue if today > due_day(loan, cfg, tz) else cfg.levy
+        if (paid := min(loan.debt, _share(max(member.balance, 0), share))) > 0:
+            taken.append((paid, loan, await _take_debt(session, loan, paid, eco)))
+    return taken
+
+
 # ------------------------------------------------------------------ deposits
 
 
@@ -268,8 +287,17 @@ async def savings_of(session: AsyncSession, chat_id: int, user_id: int) -> Depos
     return await session.get(Deposit, (chat_id, user_id), populate_existing=True)
 
 
-async def total_savings(session: AsyncSession, chat_id: int) -> int:
-    return await session.scalar(select(func.sum(Deposit.amount)).where(Deposit.chat_id == chat_id)) or 0
+async def _deposits(session: AsyncSession, chat_id: int) -> list[Deposit]:
+    return list((await session.scalars(select(Deposit).where(Deposit.chat_id == chat_id))).all())
+
+
+async def all_savings(session: AsyncSession, chat_id: int) -> list[Deposit]:
+    rows = await session.scalars(
+        select(Deposit)
+        .where(Deposit.chat_id == chat_id, Deposit.amount > 0)
+        .order_by(Deposit.amount.desc(), Deposit.user_id)
+    )
+    return list(rows.all())
 
 
 async def save(
@@ -284,56 +312,102 @@ async def save(
         raise EconomyError(f"Недостатньо коштів: на рахунку {money(member.balance, eco)}")
     savings = await savings_of(session, chat_id, user_id)
     if savings is None:
-        savings = Deposit(chat_id=chat_id, user_id=user_id, amount=0, bearing=0, accrued=0, earned=0)
+        savings = Deposit(chat_id=chat_id, user_id=user_id, amount=0, bearing=0, accrued=0, earned=0, pending=0)
         session.add(savings)
     if savings.amount + amount > cfg.max_deposit:
         raise EconomyError(f"На депозиті може бути до {money(cfg.max_deposit, eco)}, у тебе вже {savings.amount}")
+    if savings.pending:
+        raise EconomyError(f"Спершу дочекайся виплати: у черзі твої {money(savings.pending, eco)}")
     savings.amount += amount
+    await deposit(session, chat_id, amount)
     member = await change_balance(session, chat_id, user_id, -amount, "deposit_in", start_balance=eco.start_balance)
     return savings, member
 
 
+async def waiting(session: AsyncSession, chat_id: int) -> list[Deposit]:
+    """The queue of members whose savings the bank could not give back at once."""
+    rows = await session.scalars(
+        select(Deposit)
+        .where(Deposit.chat_id == chat_id, Deposit.pending > 0)
+        .order_by(Deposit.pending_since, Deposit.user_id)
+    )
+    return list(rows.all())
+
+
+async def _pay_pending(session: AsyncSession, savings: Deposit, eco: EconomyConfig) -> tuple[int, Member]:
+    """Pay as much of the request as the bank has."""
+    paid = await _pay_out(session, savings.chat_id, savings.pending)
+    if paid:
+        savings.pending -= paid
+        await change_balance(
+            session, savings.chat_id, savings.user_id, paid, "deposit_out", start_balance=eco.start_balance
+        )
+    if not savings.pending:
+        savings.pending_since = None
+    return paid, await ensure_member(session, savings.chat_id, savings.user_id, eco.start_balance)
+
+
 async def withdraw(
     session: AsyncSession, chat_id: int, user_id: int, amount: int | None, eco: EconomyConfig
-) -> tuple[int, Deposit, Member]:
-    """Take `amount` (None = everything) back; returns what was taken."""
+) -> tuple[int, int, Deposit, Member]:
+    """Ask `amount` (None = everything) back: (asked, paid now, savings, member). The rest waits in the queue."""
     await ensure_member(session, chat_id, user_id, eco.start_balance)
     savings = await savings_of(session, chat_id, user_id)
     if savings is None or not savings.amount:
+        if savings and savings.pending:
+            raise EconomyError(f"Твої {money(savings.pending, eco)} вже в черзі на виплату")
         raise EconomyError("На депозиті нічого немає")
     amount = savings.amount if amount is None else amount
     if amount < 1:
         raise EconomyError("Сума має бути більшою за нуль")
     if amount > savings.amount:
         raise EconomyError(f"На депозиті лише {money(savings.amount, eco)}")
+    first = (await waiting(session, chat_id) or [savings])[0]
     savings.amount -= amount
     savings.bearing = min(savings.bearing, savings.amount)
-    member = await change_balance(session, chat_id, user_id, amount, "deposit_out", start_balance=eco.start_balance)
-    return amount, savings, member
+    savings.pending += amount
+    savings.pending_since = savings.pending_since or datetime.now(UTC)
+    await session.flush()
+    if first is not savings:  # others have been waiting longer
+        return amount, 0, savings, await ensure_member(session, chat_id, user_id, eco.start_balance)
+    paid, member = await _pay_pending(session, savings, eco)
+    return amount, paid, savings, member
+
+
+async def pay_queue(session: AsyncSession, chat_id: int, eco: EconomyConfig) -> list[Member]:
+    """Give the bank's money to those who wait; returns whose request is completely paid now."""
+    done = []
+    for savings in await waiting(session, chat_id):
+        await ensure_member(session, chat_id, savings.user_id, eco.start_balance)  # the write lock
+        await session.refresh(savings)
+        paid, member = await _pay_pending(session, savings, eco)
+        if savings.pending:
+            break  # the bank is empty
+        if paid:
+            done.append(member)
+    return done
 
 
 async def pay_interest(session: AsyncSession, chat_id: int, cfg: BankConfig) -> int:
     """Once a night. Only kalets that have stayed since the previous night earn, so a deposit for five minutes doesn't.
 
-    Whole kalets are added to the deposit; what the bank can't pay now is paid on a better night.
+    Interest only grows what the bank owes; the kalets leave the bank when the member takes them.
     """
-    rows = await session.scalars(select(Deposit).where(Deposit.chat_id == chat_id).order_by(Deposit.amount))
-    paid_total = 0
+    rows = await session.scalars(select(Deposit).where(Deposit.chat_id == chat_id))
+    total = 0
     for savings in rows.all():
         savings.accrued += _share(savings.bearing * 1000, cfg.deposit_weekly / 7)
-        if savings.accrued >= 1000:
-            paid = await _pay_out(session, chat_id, savings.accrued // 1000)
-            savings.accrued -= paid * 1000
-            savings.amount += paid
-            savings.earned += paid
-            paid_total += paid
+        whole, savings.accrued = divmod(savings.accrued, 1000)
+        savings.amount += whole
+        savings.earned += whole
         savings.bearing = savings.amount
-    return paid_total
+        total += whole
+    return total
 
 
 async def richest(session: AsyncSession, chat_id: int, limit: int) -> list[tuple[Member, int]]:
     """(member, savings): a deposit must not cost a place in the rating."""
-    saved = func.coalesce(Deposit.amount, 0)
+    saved = func.coalesce(Deposit.amount + Deposit.pending, 0)
     rows = await session.execute(
         select(Member, saved)
         .outerjoin(Deposit, (Deposit.chat_id == Member.chat_id) & (Deposit.user_id == Member.user_id))

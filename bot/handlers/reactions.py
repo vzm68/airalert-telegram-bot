@@ -60,6 +60,8 @@ async def on_reaction(event: MessageReactionUpdated, app: AppContext, bot: Bot) 
             day_start=day_start,
             daily_limit=app.config.reputation.daily_limit,
             start_balance=app.config.economy.start_balance,
+            burst_votes=app.config.reputation.burst_votes,
+            burst_minutes=app.config.reputation.burst_minutes,
         )
         await session.commit()
     if not result:

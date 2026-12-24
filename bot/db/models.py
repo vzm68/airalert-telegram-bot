@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint, false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from bot.utils import visible_name
@@ -219,6 +219,8 @@ class DailyTitle(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)
     created_by: Mapped[int] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # the holder has paid to drop it; the row stays, so nobody can give the same title again that day
+    removed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class Reminder(Base):
@@ -352,7 +354,7 @@ class Loan(Base):
 
 
 class Deposit(Base):
-    """A member's savings. They are kept apart from the bank's own money, so they can always be withdrawn."""
+    """A member's savings. The kalets themselves are in the bank and work there: this is what the bank owes."""
 
     __tablename__ = "deposits"
 
@@ -362,3 +364,10 @@ class Deposit(Base):
     bearing: Mapped[int] = mapped_column(Integer, default=0)  # the part that has been here since the last night
     accrued: Mapped[int] = mapped_column(Integer, default=0)  # interest not paid yet, in 1/1000
     earned: Mapped[int] = mapped_column(Integer, default=0)  # all interest ever paid
+    # asked back, but the bank had no money: paid in the order of `pending_since` as soon as it has
+    pending: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    pending_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def total(self) -> int:
+        return self.amount + self.pending

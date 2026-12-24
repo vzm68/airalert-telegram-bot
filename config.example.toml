@@ -49,14 +49,20 @@ max_share = 0.5              # one loan takes at most this share of the bank
 loan_days = 7
 remind_times = ["12:00", "19:00"]  # reminders for debtors; [] = off
 overdue_penalty = 2          # reputation per day after that, never below 0
-deposit_weekly = 0.1         # interest for 7 days, added every night
+levy = 0.1                   # once a day this share of the debtor's balance goes towards the debt; 0 = off
+levy_overdue = 0.25
+levy_from = 09:00:00         # at a random moment between these
+levy_to = 23:00:00
+deposit_weekly = 0.15        # interest for 7 days, added every night
 max_deposit = 300
 limits = { 0 = 10, 1 = 25, 6 = 40, 11 = 60, 20 = 100, 51 = 150, 101 = 200, 151 = 300 }  # reputation = largest loan
 
 [reputation]
 positive = ["👍", "❤", "🔥", "👏", "💯", "🏆", "😍", "🤝", "⚡", "😁", "😨", "👀", "🥰", "🤣"]
 negative = ["👎", "💩", "🤡", "🤮"]
-daily_limit = 20                            # votes one member can give per day (0 = unlimited)
+daily_limit = 40                            # votes one member can give per day (0 = unlimited)
+burst_votes = 4                             # votes for the same member that count within burst_minutes (0 = off)
+burst_minutes = 5
 daily_rewards = [10, 5, 3]                  # nightly rating for the top-1, top-2, top-3 of the day
 active_reward = 1                           # everyone else who wrote at least one message
 silence_step = 1                            # silence: -1, -2, -3... for each day in a row (0 = off)
@@ -122,6 +128,8 @@ default_minutes = 30
 max_days = 7
 
 [daily_titles]     # "Хто сніговик дня?" / /day сніговик
+price = 1          # for a new title, goes to the bank
+remove_price = 2   # for the holder to drop it
 max_per_user = 5   # new titles one member may start per day
 candidate_days = 7 # only members who wrote in the last N days can be picked
 max_length = 40

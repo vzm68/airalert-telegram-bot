@@ -97,7 +97,7 @@ async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
         f"  за весь час: <b>{st.messages.total}</b> ({rank})\n\n"
         f"💰 Баланс: <b>{money(st.member.balance, eco)}</b>\n"
         + (f"🏦 Борг банку: <b>{loan.debt}</b>\n" if loan else "")
-        + (f"📥 На депозиті: <b>{savings.amount}</b>\n" if savings and savings.amount else "")
+        + (f"📥 На депозиті: <b>{savings.total}</b>\n" if savings and savings.total else "")
         + f"⭐️ Репутація: <b>{st.member.reputation:+d}</b> · 🏷 {title_label(st.member.reputation, app)}\n"
         + (f"🔥 Серія /daily: {streak} дн.\n" if (streak := daily_bonus.current_streak(st.member, today(app))) else "")
         + (f"🎖 Сьогодні: {', '.join(html.escape(t) + ' дня' for t in day_titles)}\n" if day_titles else "")
@@ -179,7 +179,7 @@ async def balance_cmd(message: Message, command: CommandObject, app: AppContext)
     await message.reply(
         f"💰 {who}: <b>{money(member.balance, eco)}</b>"
         + (f"\n🏦 Борг банку: {loan.debt}" if loan else "")
-        + (f"\n📥 На депозиті: {savings.amount}" if savings and savings.amount else "")
+        + (f"\n📥 На депозиті: {savings.total}" if savings and savings.total else "")
     )
 
 
@@ -235,12 +235,15 @@ async def rich_text(app: AppContext, chat_id: int) -> str:
     eco = app.config.economy
     async with app.sessionmaker() as session:
         members = await bank.richest(session, chat_id, 20)
+        debts = {x.user_id: x.debt for x in await bank.active_loans(session, chat_id)}
     if not members:
         return "💰 Поки що гаманців немає"
     lines = [f"💰 <b>Найбагатші</b> ({currency_name(eco)})\n"]
     for i, (m, saved) in enumerate(members):
         place = MEDALS[i] if i < 3 else f"{i + 1}."
-        lines.append(f"{place} {name(m.user)} — {m.balance + saved}" + (f" (депозит {saved})" if saved else ""))
+        debt = debts.get(m.user_id)
+        notes = [f"депозит {saved}"] * bool(saved) + [f"борг {debt}"] * bool(debt)
+        lines.append(f"{place} {name(m.user)} — {m.balance + saved}" + (f" ({', '.join(notes)})" if notes else ""))
     return "\n".join(lines)
 
 
