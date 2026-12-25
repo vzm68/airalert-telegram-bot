@@ -137,11 +137,8 @@ class BankConfig(BaseModel):
     # the debt is taken automatically when the balance covers it plus this share of the loan
     reserve: float = Field(default=0.2, ge=0)
     amounts: list[int] = Field(default_factory=lambda: [10, 25, 50, 100])  # loan and deposit buttons
-    # lowest reputation -> largest loan; the steps match the titles
-    limits: dict[int, int] = Field(
-        default_factory=lambda: {0: 10, 1: 25, 6: 40, 11: 60, 20: 100, 51: 150, 101: 200, 151: 300}
-    )
-    max_share: float = Field(default=0.5, gt=0, le=1)  # one loan takes at most this share of the bank
+    # how much a member may owe depends on the title: see TitleTier.loan
+    max_share: float = Field(default=0.5, gt=0, le=1)  # one member takes at most this share of the bank
     loan_days: int = Field(default=7, ge=1)
     remind_times: list[dtime] = Field(default_factory=lambda: [dtime(12), dtime(19)])  # reminders for debtors
     overdue_penalty: int = Field(default=2, ge=0)  # reputation per day after that, never below 0
@@ -157,12 +154,14 @@ class BankConfig(BaseModel):
 class TitleTier(BaseModel):
     min: int  # lowest reputation for this title
     title: str
+    loan: int | None = Field(default=None, ge=0)  # credit limit in the bank; not set = like the title below
 
 
 def _default_titles() -> list[TitleTier]:
-    tiers = [(0, "забродівший"), (1, "каловічок"), (6, "проходимець"), (11, "підручний"),
-             (20, "порядочний"), (51, "активіст"), (101, "говядина"), (151, "смотрящій")]  # fmt: skip
-    return [TitleTier(min=m, title=t) for m, t in tiers]
+    tiers = [(0, "забродівший", 10), (1, "каловічок", 25), (6, "проходимець", 40), (11, "підручний", 60),
+             (20, "порядочний", 100), (51, "активіст", 150), (101, "говядина", 200),
+             (151, "смотрящій", 300)]  # fmt: skip
+    return [TitleTier(min=m, title=t, loan=n) for m, t, n in tiers]
 
 
 class ReputationConfig(BaseModel):
@@ -280,11 +279,12 @@ class DailyTitlesConfig(BaseModel):
 
 
 class DailyBonusConfig(BaseModel):
+    """Given for the first counted message of the day."""
+
     min: int = Field(default=1, ge=0)  # random base bonus
-    max: int = Field(default=3, ge=0)
+    max: int = Field(default=3, ge=0)  # 0 = no daily bonus
     streak_step: int = Field(default=1, ge=0)  # +N for every consecutive day after the first
     streak_cap: int = Field(default=7, ge=0)  # streak bonus never exceeds this
-    milestones: dict[int, int] = Field(default_factory=lambda: {7: 10, 30: 50})  # extra on day N of a streak
 
 
 class RemindersConfig(BaseModel):
@@ -329,6 +329,16 @@ class DiscordConfig(BaseModel):
     notify_stream: bool = True
 
 
+class CleanupConfig(BaseModel):
+    """Seconds after which the bot deletes its own messages from the group; 0 = never."""
+
+    enabled: bool = True
+    panels: int = Field(default=180, ge=0)  # bank, menu, shop: since the last tap
+    tables: int = Field(default=300, ge=0)  # finished roulette and blackjack, slot
+    answers: int = Field(default=300, ge=0)  # answers to /balance, /stats, /top..., together with the command
+    errors: int = Field(default=60, ge=0)  # «❌ ...» and hints how to write a command
+
+
 class AppConfig(BaseModel):
     timezone: str = "Europe/Kyiv"
     weather: WeatherConfig = Field(default_factory=WeatherConfig)
@@ -349,6 +359,7 @@ class AppConfig(BaseModel):
     wheel: WheelConfig = Field(default_factory=WheelConfig)
     box: BoxConfig = Field(default_factory=BoxConfig)
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
+    cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
     places: list[Place] = Field(default_factory=list)
     cameras: list[Camera] = Field(default_factory=list)
 

@@ -82,7 +82,7 @@ class Member(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), primary_key=True, autoincrement=False)
     balance: Mapped[int] = mapped_column(Integer, default=0)
     reputation: Mapped[int] = mapped_column(Integer, default=0)
-    # /daily bonus: last claimed local day and the current streak of consecutive days
+    # daily bonus: last rewarded local day and the current streak of consecutive days
     daily_last: Mapped[date | None] = mapped_column(Date, nullable=True)
     daily_streak: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # days in a row without a counted message, as of the last nightly settlement
@@ -126,6 +126,19 @@ class ReputationVote(Base):
     author_id: Mapped[int] = mapped_column(BigInteger, index=True)
     value: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CleanupMessage(Base):
+    """A message of the bot that is deleted later, see services/cleanup.py."""
+
+    __tablename__ = "cleanup_messages"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    command_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # deleted together with the answer
+    delete_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    seconds: Mapped[int] = mapped_column(Integer)  # every tap postpones it by this much
+    panel: Mapped[bool] = mapped_column(Boolean)
 
 
 class Transaction(Base):
@@ -350,6 +363,22 @@ class Loan(Base):
     amount: Mapped[int] = mapped_column(Integer)
     debt: Mapped[int] = mapped_column(Integer)  # what is still left of amount + interest
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    repaid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MemberLoan(Base):
+    """Kalets one member lends to another. Not taken yet = a request that waits for the lender's answer."""
+
+    __tablename__ = "member_loans"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    borrower_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
+    lender_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
+    amount: Mapped[int] = mapped_column(Integer)
+    debt: Mapped[int] = mapped_column(Integer)  # what is still left
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     repaid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 

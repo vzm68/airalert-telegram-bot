@@ -24,6 +24,15 @@ def title_for(reputation: int, cfg: ReputationConfig) -> str:
     return best or ""
 
 
+def loan_limit(reputation: int, cfg: ReputationConfig) -> int:
+    """How much the bank lends to a member with this reputation."""
+    limit = 0
+    for tier in sorted(cfg.titles, key=lambda t: t.min):
+        if reputation >= tier.min and tier.loan is not None:
+            limit = tier.loan
+    return limit
+
+
 async def reputation_of(session: AsyncSession, chat_id: int, user_id: int) -> int:
     member = await session.get(Member, (chat_id, user_id))
     return member.reputation if member else 0

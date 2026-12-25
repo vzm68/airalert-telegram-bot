@@ -32,6 +32,9 @@ class RecordingBot(Bot):
     dice_values: list[int] = []
 
     async def __call__(self, method, request_timeout=None):
+        return await self._app.cleaner.on_request(self._record, self, method)
+
+    async def _record(self, _bot, method):
         from aiogram.methods import SendDice, SendMessage
         from aiogram.types import Dice
 
@@ -72,11 +75,16 @@ async def env(sessionmaker, app_config, monkeypatch):
     dp = Dispatcher(app=app)
     dp.message.outer_middleware(StatsMiddleware())
     dp.message.outer_middleware(WordsMiddleware())
+    dp.message.outer_middleware(app.cleaner.on_message)
+    dp.callback_query.outer_middleware(app.cleaner.on_callback)
     dp.include_router(build_router())
     counter = iter(range(1, 10_000))
 
-    async def say(user, text, chat=CHAT):
-        msg = Message(message_id=next(counter), date=datetime.now(UTC), chat=chat, from_user=user, text=text)
+    async def say(user, text, chat=CHAT, reply_to=None):
+        msg = Message(
+            message_id=next(counter), date=datetime.now(UTC), chat=chat, from_user=user, text=text,
+            reply_to_message=reply_to,
+        )  # fmt: skip
         await dp.feed_update(bot, Update(update_id=msg.message_id, message=msg))
         return msg
 
@@ -168,7 +176,7 @@ async def test_shop_flow(env, monkeypatch):
     await say(ANNA, "/additem 4 x1 Пиво від Ані")  # Anna is admin
     assert "Додано" in bot.texts()[-1]
     await say(BOHDAN, "/shop")
-    shop_msg = bot.calls[-1]
+    shop_msg = next(c for c in reversed(bot.calls) if isinstance(c, SendMessage))
     ask = buttons(shop_msg)[0]
     await bot.press(BOHDAN, as_message(shop_msg), ask)
     confirm = next(c for c in reversed(bot.calls) if getattr(c, "reply_markup", None) and "купити" in (c.text or ""))

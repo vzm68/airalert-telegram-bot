@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.config import BankConfig, EconomyConfig
+from bot.config import BankConfig, EconomyConfig, ReputationConfig
 from bot.db.models import Bank, Deposit, Loan, Member
 from bot.db.state import get_state, set_state
 from bot.services.community import (
@@ -24,7 +24,11 @@ from bot.services.community import (
     chat_stats,
     ensure_member,
     money,
+    plural,
 )  # fmt: skip
+from bot.services.titles import loan_limit, title_for
+
+PERCENT = ("відсоток", "відсотки", "відсотків")
 
 
 def _share(amount: int, rate: float) -> int:
@@ -36,15 +40,40 @@ def debt_for(amount: int, cfg: BankConfig) -> int:
     return amount + _share(amount, cfg.interest)
 
 
+def principal(loan: Loan | None, cfg: BankConfig) -> int:
+    """What is left of the loan itself. It is given back first, the interest last."""
+    return max(0, loan.debt - _share(loan.amount, cfg.interest)) if loan else 0
+
+
+def split_debt(loan: Loan, cfg: BankConfig) -> str:
+    """«120 (100 + 20 відсотків)»."""
+    interest = loan.debt - principal(loan, cfg)
+    if loan.debt == interest:
+        return f"{loan.debt} (лише відсотки)"
+    return f"{loan.debt} ({loan.debt - interest} + {interest} {plural(interest, PERCENT)})"
+
+
+def paid_off(loan: Loan, cfg: BankConfig) -> str:
+    """What the closed loan has cost."""
+    interest = _share(loan.amount, cfg.interest)
+    return f"позика {loan.amount} + {interest} {plural(interest, PERCENT)}"
+
+
 def collect_from(loan_amount: int, debt: int, cfg: BankConfig) -> int:
     """The balance at which the debt is taken automatically: the member keeps at least the reserve."""
-    return debt + _share(loan_amount, cfg.reserve)
+    return debt + _share(min(loan_amount, debt), cfg.reserve)
 
 
-def smallest_loan(balance: int, cfg: BankConfig) -> int:
-    """A smaller loan would be taken back at once, so the member would just lose the interest."""
+def with_more(loan: Loan | None, amount: int, cfg: BankConfig) -> tuple[int, int]:
+    """(amount, debt) after taking `amount` more. The interest is of the whole sum: ten loans of 1 cost as one of 10."""
+    taken, debt = (loan.amount, loan.debt) if loan else (0, 0)
+    return taken + amount, debt + amount + _share(taken + amount, cfg.interest) - _share(taken, cfg.interest)
+
+
+def smallest_loan(balance: int, cfg: BankConfig, loan: Loan | None = None) -> int:
+    """A smaller sum would be taken back at once, so the member would just lose the interest."""
     amount = 1
-    while balance + amount >= collect_from(amount, debt_for(amount, cfg), cfg):
+    while balance + amount >= collect_from(*with_more(loan, amount, cfg), cfg):
         amount += 1
     return amount
 
@@ -139,12 +168,8 @@ async def active_loans(session: AsyncSession, chat_id: int) -> list[Loan]:
     return list(rows.all())
 
 
-def limit_for(reputation: int, cfg: BankConfig) -> int:
-    return max((limit for least, limit in cfg.limits.items() if reputation >= least), default=0)
-
-
 def loanable(available: int, cfg: BankConfig) -> int:
-    """The largest loan this bank gives: one member can't empty it."""
+    """The most this bank lends to one member, so nobody can empty it."""
     return int(available * cfg.max_share)
 
 
@@ -175,48 +200,72 @@ async def ensure_no_debt(session: AsyncSession, chat_id: int, user_id: int, eco:
 
 
 async def check_loan(
-    session: AsyncSession, chat_id: int, user_id: int, amount: int, cfg: BankConfig, eco: EconomyConfig
-) -> None:
-    """Raises EconomyError when this loan can't be given."""
+    session: AsyncSession,
+    chat_id: int,
+    user_id: int,
+    amount: int,
+    cfg: BankConfig,
+    eco: EconomyConfig,
+    rep: ReputationConfig,
+    tz: tzinfo = UTC,
+) -> Loan | None:
+    """Raises EconomyError when the member can't take `amount` (more); returns the loan they already have."""
     if amount < 1:
         raise EconomyError("Сума має бути більшою за нуль")
     member = await ensure_member(session, chat_id, user_id, eco.start_balance)
     if loan := await active_loan(session, chat_id, user_id):
-        raise EconomyError(f"Ти вже винен(на) банку {money(loan.debt, eco)}. Спершу поверни борг: /repay")
+        await session.refresh(loan)  # ensure_member has just taken the write lock: nobody else changes it now
+        if datetime.now(tz).date() > due_day(loan, cfg, tz):
+            raise EconomyError(f"Позику прострочено, добрати не можна. Спершу поверни {money(loan.debt, eco)}: /repay")
     if (savings := await savings_of(session, chat_id, user_id)) and savings.total:
         raise EconomyError(f"У тебе {money(savings.total, eco)} на депозиті. Спершу зніми їх: /withdraw")
     if await waiting(session, chat_id):
         raise EconomyError("Банк у скрутному становищі: спершу виплати вкладникам, позик поки немає")
-    limit = limit_for(member.reputation, cfg)
-    if amount > limit:
-        raise EconomyError(
-            f"З репутацією {member.reputation} можна позичити до {limit}. Вища репутація — більший ліміт"
-        )
+    used, limit = principal(loan, cfg), loan_limit(member.reputation, rep)
+    if amount > (free := max(0, limit - used)):
+        title = f"Кредитний ліміт титулу «{title_for(member.reputation, rep)}» — до {limit}"
+        if used:
+            title += f", уже взято {used}. " + (f"Можна добрати ще {free}" if free else "Поверни частину: /repay")
+        raise EconomyError(f"{title}. Вища репутація — більший ліміт: /titles")
     available = await balance(session, chat_id)
-    if amount > (most := loanable(available, cfg)):
+    if amount > (most := max(0, loanable(available + used, cfg) - used)):
         raise EconomyError(
-            f"У банку {money(available, eco)}, одна позика — до {cfg.max_share:.0%} каси, тобто до {most}"
+            f"У банку {money(available, eco)}, одна людина може взяти до {cfg.max_share:.0%} каси, "
+            f"тобто зараз до {most}"
         )
-    if (least := smallest_loan(member.balance, cfg)) > limit:
+    if (least := smallest_loan(member.balance, cfg, loan)) > free:
         raise EconomyError(f"З балансом {member.balance} позика тобі ще не потрібна: вона одразу повернулася б у банк")
     if least > amount:
         raise EconomyError(
             f"З балансом {member.balance} така позика одразу повернулася б у банк з комісією. "
             f"Тобі є сенс брати від {least}"
         )
+    return loan
 
 
 async def borrow(
-    session: AsyncSession, chat_id: int, user_id: int, amount: int, cfg: BankConfig, eco: EconomyConfig
+    session: AsyncSession,
+    chat_id: int,
+    user_id: int,
+    amount: int,
+    cfg: BankConfig,
+    eco: EconomyConfig,
+    rep: ReputationConfig,
+    tz: tzinfo = UTC,
 ) -> tuple[Loan, Member]:
-    await check_loan(session, chat_id, user_id, amount, cfg, eco)
+    """A new loan or an addition to the current one, which keeps its day of return."""
+    loan = await check_loan(session, chat_id, user_id, amount, cfg, eco, rep, tz)
     taken = await session.execute(
         update(Bank).where(Bank.chat_id == chat_id, Bank.balance >= amount).values(balance=Bank.balance - amount)
     )
     if not taken.rowcount:
         raise EconomyError("У банку вже немає такої суми")
-    loan = Loan(chat_id=chat_id, user_id=user_id, amount=amount, debt=debt_for(amount, cfg))
-    session.add(loan)
+    total, debt = with_more(loan, amount, cfg)
+    if loan is None:
+        loan = Loan(chat_id=chat_id, user_id=user_id, amount=total, debt=debt)
+        session.add(loan)
+    else:
+        loan.amount, loan.debt = total, debt
     member = await change_balance(session, chat_id, user_id, amount, "loan", start_balance=eco.start_balance)
     return loan, member
 

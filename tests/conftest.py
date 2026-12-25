@@ -41,6 +41,7 @@ def app_config() -> AppConfig:
         {
             "alerts": {"regions": [{"uid": 31, "name": "м. Київ"}]},
             "pinger": {"confirmations": 2},
+            "daily_bonus": {"max": 0},  # balances in the tests stay predictable; it has its own tests
             "places": [{"id": "home", "name": "Дім", "ip": "192.0.2.1"}],
         }
     )

@@ -176,6 +176,7 @@ async def _slot_close(bot: Bot, p: SlotPanel, app: AppContext) -> None:
             chat_id=p.chat_id,
             message_id=p.message_id,
         )
+        app.cleaner.later(p.chat_id, p.message_id, app.config.cleanup.tables)
     except TelegramAPIError as err:
         log.warning("Failed to close a slot panel: %s", err)
 

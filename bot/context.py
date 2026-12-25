@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from bot.config import AppConfig, Settings
 from bot.notify import Notifier
 from bot.services.alerts import AlertsClient
+from bot.services.cleanup import Cleaner
 from bot.services.crypto import CryptoClient
 from bot.services.currency import CurrencyClient
 from bot.services.discord_watch import DiscordBridge
@@ -33,10 +34,12 @@ class AppContext:
     crypto: CryptoClient = field(init=False)
     outages: OutageService = field(init=False)
     tuya: TuyaClient = field(init=False)
+    cleaner: Cleaner = field(init=False)
     discord: DiscordBridge | None = None  # set in main() when DISCORD_TOKEN is configured
 
     def __post_init__(self) -> None:
         s, c = self.settings, self.config
+        self.cleaner = Cleaner(c.cleanup, s.chats)
         self.alerts = AlertsClient(self.http, s.alerts_token)
         self.weather = WeatherClient(self.http, c.weather, c.timezone)
         self.currency = CurrencyClient(self.http)

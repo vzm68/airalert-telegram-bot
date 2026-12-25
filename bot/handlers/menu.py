@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import logging
 from collections.abc import Awaitable, Callable
 
@@ -19,7 +18,6 @@ from bot.handlers import community, info
 from bot.handlers.bank import show_bank
 from bot.handlers.blackjack import open_table as open_blackjack
 from bot.handlers.common import HELP
-from bot.handlers.daily_bonus import daily_text
 from bot.handlers.daily_titles import day_text
 from bot.handlers.games import alert_text, delete_quietly, open_slot
 from bot.handlers.home import alerts_text, outages_text, power_text, sensors_text
@@ -28,7 +26,6 @@ from bot.handlers.roulette import open_table
 from bot.handlers.shop import shop_view
 from bot.handlers.wheel import show_board
 from bot.services.community import EconomyError
-from bot.utils import tg_name
 
 log = logging.getLogger(__name__)
 router = Router(name="menu")
@@ -59,7 +56,7 @@ SECTIONS: dict[str, tuple[str, list[tuple[str, str]]]] = {
         "🎮 <b>Ігри</b>\n\nКнопка відкриє гру в чаті. Командами:\n"
         "⚔️ <code>/duel @user 10</code> — дуель на кубиках\n"
         "🎁 <code>/random 1h Пиво</code> — розіграш",
-        [("daily", "🎁 Бонус дня"), ("slot", "🎰 Слот"), ("roulette", "🎯 Рулетка"), ("blackjack", "🃏 Блекджек"),
+        [("slot", "🎰 Слот"), ("roulette", "🎯 Рулетка"), ("blackjack", "🃏 Блекджек"),
          ("lottery", "🎟 Лотерея"),
          ("pole", "🎡 Поле чудес"), ("shop", "🛒 Магазин"), ("bank", "🏦 Банк")],
     ),
@@ -103,14 +100,6 @@ PAGES: dict[str, Page] = {
 # They return a text for the alert when there is nothing to open.
 
 
-async def _daily(app: AppContext, chat_id: int, user: TgUser) -> str | None:
-    text = await daily_text(app, chat_id, user)
-    if not text.startswith("🎁"):  # already claimed or not allowed
-        return text
-    await app.bot.send_message(chat_id, f"👤 {html.escape(tg_name(user))}\n{text}")
-    return None
-
-
 async def _slot(app: AppContext, chat_id: int, user: TgUser) -> str | None:
     await open_slot(app.bot, app, chat_id, user, None)
     return None
@@ -147,7 +136,7 @@ async def _shop(app: AppContext, chat_id: int, user: TgUser) -> str | None:
 
 
 ACTIONS: dict[str, Callable[[AppContext, int, TgUser], Awaitable[str | None]]] = {
-    "daily": _daily, "slot": _slot, "roulette": _roulette, "blackjack": _blackjack, "lottery": _lottery,
+    "slot": _slot, "roulette": _roulette, "blackjack": _blackjack, "lottery": _lottery,
     "pole": _pole, "shop": _shop, "bank": _bank,
 }  # fmt: skip
 

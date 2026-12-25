@@ -45,7 +45,7 @@ amounts = [10, 25, 50, 100]  # loan and deposit buttons
 capital_per_member = 10      # starting capital per member active in the last 7 days
 min_capital = 50
 daily_support = 1            # while the bank has less than that: +1 per member who wrote during the day
-max_share = 0.5              # one loan takes at most this share of the bank
+max_share = 0.5              # one member takes at most this share of the bank
 loan_days = 7
 remind_times = ["12:00", "19:00"]  # reminders for debtors; [] = off
 overdue_penalty = 2          # reputation per day after that, never below 0
@@ -55,7 +55,6 @@ levy_from = 09:00:00         # at a random moment between these
 levy_to = 23:00:00
 deposit_weekly = 0.15        # interest for 7 days, added every night
 max_deposit = 300
-limits = { 0 = 10, 1 = 25, 6 = 40, 11 = 60, 20 = 100, 51 = 150, 101 = 200, 151 = 300 }  # reputation = largest loan
 
 [reputation]
 positive = ["👍", "❤", "🔥", "👏", "💯", "🏆", "😍", "🤝", "⚡", "😁", "😨", "👀", "🥰", "🤣"]
@@ -69,15 +68,16 @@ silence_step = 1                            # silence: -1, -2, -3... for each da
 silence_max = 5                             # largest penalty per day (0 = unlimited)
 # reputation < 0 -> restricted_title: no games, shop, transfers, giveaways, daily rewards or voting
 restricted_title = "опущений"
+# min = lowest reputation, loan = credit limit in the bank (not set = like the title below)
 titles = [
-  { min = 0, title = "забродівший" },
-  { min = 1, title = "каловічок" },
-  { min = 6, title = "проходимець" },
-  { min = 11, title = "підручний" },
-  { min = 20, title = "порядочний" },
-  { min = 51, title = "активіст" },
-  { min = 101, title = "говядина" },
-  { min = 151, title = "смотрящій" },
+  { min = 0, title = "забродівший", loan = 10 },
+  { min = 1, title = "каловічок", loan = 25 },
+  { min = 6, title = "проходимець", loan = 40 },
+  { min = 11, title = "підручний", loan = 60 },
+  { min = 20, title = "порядочний", loan = 100 },
+  { min = 51, title = "активіст", loan = 150 },
+  { min = 101, title = "говядина", loan = 200 },
+  { min = 151, title = "смотрящій", loan = 300 },
 ]
 
 [antispam]         # GIFs and tiny texts ("ок", "ааа"): too many in a row = a warning, then nothing is counted
@@ -134,12 +134,11 @@ max_per_user = 5   # new titles one member may start per day
 candidate_days = 7 # only members who wrote in the last N days can be picked
 max_length = 40
 
-[daily_bonus]      # /daily
+[daily_bonus]      # for the first message of the day; max = 0 turns it off
 min = 1            # random base bonus min..max
 max = 3
 streak_step = 1    # +1 for every consecutive day after the first...
 streak_cap = 7     # ...but never more than +7
-milestones = { 7 = 10, 30 = 50 }  # extra on day N of a streak
 
 [reminders]        # /remind
 max_active = 20    # per member
@@ -166,6 +165,13 @@ min = 1
 max = 7
 start = 09:00:00
 end = 23:00:00
+
+[cleanup]          # the bot deletes its old messages from the group; seconds, 0 = never
+enabled = true
+panels = 180       # bank, menu, shop: since the last tap
+tables = 300       # finished roulette and blackjack, slot
+answers = 300      # /balance, /stats, /top... together with the command
+errors = 60        # errors and hints
 
 [discord]          # /discord and voice notifications; needs DISCORD_TOKEN in .env
 guild_id = 0       # server ID: Developer Mode -> right click on the server -> Copy Server ID

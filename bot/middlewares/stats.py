@@ -11,6 +11,7 @@ from aiogram import BaseMiddleware
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, TelegramObject
 
+from bot.middlewares.daily import give_bonus
 from bot.middlewares.words import command_for
 from bot.services import community
 from bot.services.spam import SpamGuard
@@ -85,6 +86,8 @@ class StatsMiddleware(BaseMiddleware):
                         start_balance=app.config.economy.start_balance,
                     )
                     await session.commit()
+                if count:
+                    await give_bonus(app, event, local.date())
             except Exception:  # stats must never break message handling
                 log.exception("Failed to record message stats")
             if warn:

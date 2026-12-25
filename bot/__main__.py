@@ -119,6 +119,7 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
     sched.add_job(levy_tick, "interval", seconds=30, args=[app], id="levy")
     sched.add_job(collect_debts, "interval", seconds=15, args=[app], id="debts")
     sched.add_job(announce_missed_titles, "interval", seconds=30, args=[app], id="missed_titles")
+    sched.add_job(app.cleaner.tick, "interval", seconds=15, args=[app.bot, app.sessionmaker], id="cleanup")
     sched.add_job(heartbeat, "interval", seconds=30, id="heartbeat")
     return sched
 
@@ -153,6 +154,7 @@ async def main() -> None:
         http=http,
         notifier=Notifier(bot, settings.chats, settings.admins),
     )
+    bot.session.middleware(app.cleaner.on_request)
     if not app.alerts.enabled:
         log.warning("ALERTS_TOKEN is empty: air-raid alerts are disabled")
 
@@ -170,6 +172,8 @@ async def main() -> None:
     dp = Dispatcher(app=app)
     dp.message.outer_middleware(StatsMiddleware())
     dp.message.outer_middleware(WordsMiddleware())
+    dp.message.outer_middleware(app.cleaner.on_message)
+    dp.callback_query.outer_middleware(app.cleaner.on_callback)
     dp.message.middleware(ThrottlingMiddleware())
     dp.include_router(build_router())
 

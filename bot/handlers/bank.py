@@ -20,9 +20,9 @@ from bot.db.models import User
 from bot.db.state import get_state, set_state
 from bot.filters import AllowedCallback
 from bot.handlers.games import alert_text, delete_quietly, first_int
-from bot.services import bank, community
+from bot.services import bank, community, lending
 from bot.services.community import EconomyError, money
-from bot.services.titles import ensure_active
+from bot.services.titles import ensure_active, loan_limit
 from bot.utils import mention
 
 log = logging.getLogger(__name__)
@@ -69,9 +69,10 @@ async def panel(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardMarku
     owed = sum(x.amount for x in savings) + sum(x.pending for x in queue)
     blocks = [
         f"🏦 <b>Банк чату</b>\n\nУ касі: <b>{money(available, eco)}</b>"
-        + (f"\nБанк винен вкладникам: <b>{owed}</b>" if owed else ""),
+        + (f"\nСума вкладів: <b>{owed}</b>" if owed else ""),
         "Сюди йде все, що програно в іграх, комісії та покупки в магазині. Звідси платяться виграші",
-        f"💸 <b>Позика</b> на {cfg.loan_days} дн. з комісією {cfg.interest:.0%}. Борг забереться сам, "
+        f"💸 <b>Позика</b> на {cfg.loan_days} дн. з комісією {cfg.interest:.0%}. Ліміт залежить від титулу (/titles), "
+        f"у його межах можна добирати, строк рахується від першої позики. Борг забереться сам, "
         f"щойно на балансі вистачить на нього і ще {cfg.reserve:.0%} запасу. З боргом не можна робити перекази"
         + (f", за прострочення −{cfg.overdue_penalty} репутації щодня" if cfg.overdue_penalty else ""),
         f"✂️ Раз на день у випадковий час банк списує в рахунок боргу {cfg.levy:.0%} балансу, "
@@ -96,10 +97,10 @@ async def panel(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardMarku
         for x in loans[:MAX_DEBTORS]:
             due = bank.due_day(x, cfg, app.config.tz)
             when = f"⏰ прострочено з {due:%d.%m}" if today > due else f"до {due:%d.%m}"
-            lines.append(f"• {html.escape(names[x.user_id])} — {x.debt}, {when}")
+            lines.append(f"• {html.escape(names[x.user_id])} — {bank.split_debt(x, cfg)}, {when}")
         if len(loans) > MAX_DEBTORS:
             lines.append(f"…і ще {len(loans) - MAX_DEBTORS}")
-        blocks.append("📒 <b>Боржники</b>\n" + "\n".join(lines))
+        blocks.append("📒 <b>Боржники банку</b>\n" + "\n".join(lines))
     amounts = [] if queue else [a for a in cfg.amounts if a <= bank.loanable(available, cfg)]
     if amounts:
         blocks.append(
@@ -138,11 +139,13 @@ async def _borrow(app: AppContext, chat_id: int, user: TgUser, amount: int) -> s
     async with app.sessionmaker() as session:
         await community.touch_user(session, user)
         await ensure_active(session, chat_id, user.id, app.config.reputation)
-        loan, member = await bank.borrow(session, chat_id, user.id, amount, cfg, eco)
+        loan, member = await bank.borrow(
+            session, chat_id, user.id, amount, cfg, eco, app.config.reputation, app.config.tz
+        )
         await session.commit()
     return (
         f"💸 Позика {money(amount, eco)} твоя, баланс {member.balance}. "
-        f"Повернути {loan.debt} до {bank.due_day(loan, cfg, app.config.tz):%d.%m}, "
+        f"Повернути {bank.split_debt(loan, cfg)} до {bank.due_day(loan, cfg, app.config.tz):%d.%m}, "
         f"борг забереться сам при балансі від {bank.collect_from(loan.amount, loan.debt, cfg)}"
     )
 
@@ -155,14 +158,14 @@ async def _repay(app: AppContext, chat_id: int, user: TgUser, amount: int | None
         paid, loan, member = await bank.repay(session, chat_id, user.id, amount, eco)
         await session.commit()
     if not loan.debt:
-        return f"✅ Повернуто {money(paid, eco)}, борг закрито. Баланс: {member.balance}"
+        return f"✅ Повернуто {money(paid, eco)}, борг закрито: {bank.paid_off(loan, cfg)}. Баланс: {member.balance}"
     return (
-        f"✅ Повернуто {money(paid, eco)}, лишилося {loan.debt} "
+        f"✅ Повернуто {money(paid, eco)}, лишилося {bank.split_debt(loan, cfg)} "
         f"до {bank.due_day(loan, cfg, app.config.tz):%d.%m}. Баланс: {member.balance}"
     )
 
 
-@router.message(Command("loan", "borrow"), group_only)
+@router.message(Command("loan"), group_only)
 async def loan_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
     amount = first_int(command.args)
     if amount is None:
@@ -222,6 +225,8 @@ async def _my_account(app: AppContext, chat_id: int, user: TgUser) -> str:
         member = await community.ensure_member(session, chat_id, user.id, eco.start_balance)
         loan = await bank.active_loan(session, chat_id, user.id)
         savings = await bank.savings_of(session, chat_id, user.id)
+        mine = sum(x.debt for x in await lending.debts(session, chat_id, borrower=user.id))
+        lent = sum(x.debt for x in await lending.debts(session, chat_id, lender=user.id))
         await session.commit()
     lines = [f"💰 Баланс: {member.balance}"]
     if savings:
@@ -229,8 +234,14 @@ async def _my_account(app: AppContext, chat_id: int, user: TgUser) -> str:
         if savings.pending:
             lines.append(f"⏳ У черзі на виплату: {savings.pending}")
     if loan:
-        lines.append(f"🏦 Борг: {loan.debt} до {bank.due_day(loan, cfg, app.config.tz):%d.%m}")
-    lines.append(f"💸 Ліміт позики: {bank.limit_for(member.reputation, cfg)} (репутація {member.reputation:+d})")
+        lines.append(f"🏦 Борг: {bank.split_debt(loan, cfg)} до {bank.due_day(loan, cfg, app.config.tz):%d.%m}")
+    if mine:
+        lines.append(f"🤝 Борг учасникам: {mine}")
+    if lent:
+        lines.append(f"🤝 Винні тобі: {lent}")
+    lines.append(
+        f"💸 Кредитний ліміт: {loan_limit(member.reputation, app.config.reputation)}, взято {bank.principal(loan, cfg)}"
+    )
     return "\n".join(lines)
 
 
@@ -270,10 +281,14 @@ async def _loan_button(app: AppContext, chat_id: int, user: TgUser, amount: int)
     async with app.sessionmaker() as session:
         await community.touch_user(session, user)
         await ensure_active(session, chat_id, user.id, app.config.reputation)
-        await bank.check_loan(session, chat_id, user.id, amount, cfg, eco)
+        loan = await bank.check_loan(session, chat_id, user.id, amount, cfg, eco, app.config.reputation, app.config.tz)
         await session.commit()
     _asked[key] = (amount, now)
-    return f"Позичити {amount}? Повернути доведеться {bank.debt_for(amount, cfg)}. Натисни ще раз, щоб взяти", False
+    _, debt = bank.with_more(loan, amount, cfg)
+    if loan:
+        due = bank.due_day(loan, cfg, app.config.tz)
+        return f"Добрати {amount}? Борг стане {debt}, строк той самий: до {due:%d.%m}. Натисни ще раз, щоб взяти", False
+    return f"Позичити {amount}? Повернути доведеться {debt}. Натисни ще раз, щоб взяти", False
 
 
 async def _repay_button(app: AppContext, chat_id: int, user: TgUser) -> tuple[str, bool]:
@@ -356,7 +371,7 @@ async def remind_debtors(app: AppContext, slot: int) -> None:
         for x in loans:
             due = bank.due_day(x, cfg, app.config.tz)
             when = f"⏰ <b>прострочено</b> з {due:%d.%m}" if today > due else f"сплатити до {due:%d.%m}"
-            lines.append(f"• {mention(x.user_id, names[x.user_id])} — {money(x.debt, app.config.economy)}, {when}")
+            lines.append(f"• {mention(x.user_id, names[x.user_id])} — <b>{bank.split_debt(x, cfg)}</b>, {when}")
         text = f"🏦 <b>КалетКредит</b>\n\n{pitch}\n\n" + "\n".join(lines)
         try:
             await app.bot.send_message(chat_id, text, reply_markup=kb)
@@ -389,8 +404,8 @@ async def levy_tick(app: AppContext) -> None:
             taken = await bank.levy(session, chat_id, now.date(), cfg, eco, app.config.tz)
             await set_state(session, key, state | {"at": None})
             lines = [
-                f"• {html.escape(member.user.display_name)} −{paid} "
-                + (f"(лишилося {loan.debt})" if loan.debt else "(борг закрито ✅)")
+                f"• {html.escape(member.user.display_name)} −{paid}, "
+                + (f"лишилося {bank.split_debt(loan, cfg)}" if loan.debt else "борг закрито ✅")
                 for paid, loan, member in taken
             ]
             await session.commit()
@@ -413,7 +428,7 @@ async def collect_debts(app: AppContext) -> None:
                 name = html.escape(member.user.display_name)
                 lines.append(
                     f"🏦 {name} повертає банку <b>{money(paid, eco)}</b> "
-                    f"і закриває позику на {loan.amount}. Баланс: {member.balance}"
+                    f"і закриває борг: {bank.paid_off(loan, cfg)}. Баланс: {member.balance}"
                 )
             # parts are paid silently, otherwise every lost kalet would be a message
             for member in await bank.pay_queue(session, chat_id, eco):

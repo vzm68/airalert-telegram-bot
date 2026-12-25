@@ -13,6 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.context import AppContext
 from bot.db.models import ShopItem, User
 from bot.filters import AllowedCallback, IsAdmin
+from bot.handlers.games import delete_quietly
 from bot.services import community, shop
 from bot.services.community import EconomyError, money
 from bot.services.titles import ensure_active, is_restricted
@@ -24,8 +25,8 @@ group_only = F.chat.type.in_({"group", "supergroup"})
 
 
 class ShopCb(CallbackData, prefix="shop"):
-    action: str  # ask | buy | no
-    item_id: int
+    action: str  # ask | buy | no | close
+    item_id: int = 0
     user_id: int = 0
 
 
@@ -55,6 +56,7 @@ async def shop_view(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardM
             ]
             for i in items
         ]
+        + [[InlineKeyboardButton(text="✖️ Закрити", callback_data=ShopCb(action="close").pack())]]
     )
     return "\n".join(lines), kb
 
@@ -63,6 +65,14 @@ async def shop_view(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardM
 async def shop_cmd(message: Message, app: AppContext) -> None:
     text, kb = await shop_view(app, message.chat.id)
     await message.answer(text, reply_markup=kb)
+    if kb:
+        await delete_quietly(message)
+
+
+@router.callback_query(ShopCb.filter(F.action == "close"))
+async def shop_close(callback: CallbackQuery) -> None:
+    await callback.answer()
+    await delete_quietly(callback.message)
 
 
 @router.callback_query(ShopCb.filter(F.action == "ask"))
@@ -96,11 +106,12 @@ async def shop_ask(callback: CallbackQuery, callback_data: ShopCb, app: AppConte
             ]
         ]
     )
-    await callback.message.answer(
+    question = await callback.message.answer(
         f"🛒 {mention(user.id, tg_name(user))}, купити «{html.escape(item.title)}» за {money(item.price, eco)}?\n"
         f"На рахунку: {money(member.balance, eco)}",
         reply_markup=kb,
     )
+    app.cleaner.later(question.chat.id, question.message_id, app.config.cleanup.panels, panel=True)
     await callback.answer()
 
 

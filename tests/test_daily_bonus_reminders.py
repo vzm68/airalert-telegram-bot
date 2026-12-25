@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from aiogram.methods import SetMessageReaction
 
 from bot.config import DailyBonusConfig, EconomyConfig, RemindersConfig
 from bot.db.models import Member, Reminder
@@ -14,6 +15,7 @@ from tests.test_dispatch import (
     ANNA,
     BOHDAN,
     CHAT,
+    balance_of,
     env,  # noqa: F401  (fixture)
 )
 
@@ -26,13 +28,13 @@ D0 = date(2026, 12, 1)
 
 
 async def test_daily_streak(sessionmaker):
-    cfg = DailyBonusConfig(min=2, max=2, streak_step=1, streak_cap=3, milestones={3: 10})
+    cfg = DailyBonusConfig(min=2, max=2, streak_step=1, streak_cap=3)
     eco = EconomyConfig()
     rng = random.Random(1)
     async with sessionmaker() as s:
         await post(s, 7)
         got = [(await daily_bonus.claim(s, C, 7, D0 + timedelta(days=i), cfg, eco, rng)).total for i in range(6)]
-        assert got == [2, 3, 4 + 10, 5, 5, 5]  # +1 per day, capped at +3; day 3 milestone
+        assert got == [2, 3, 4, 5, 5, 5]  # +1 per day, capped at +3
         with pytest.raises(daily_bonus.AlreadyClaimed):
             await daily_bonus.claim(s, C, 7, D0 + timedelta(days=5), cfg, eco, rng)
         after_gap = await daily_bonus.claim(s, C, 7, D0 + timedelta(days=8), cfg, eco, rng)
@@ -40,18 +42,41 @@ async def test_daily_streak(sessionmaker):
         assert (await s.get(Member, (C, 7))).balance == 10 + sum(got) + 2
 
 
-async def test_daily_command(env, sessionmaker):  # noqa: F811
+async def test_first_message_brings_the_bonus(env, sessionmaker, app_config):  # noqa: F811
     bot, say, _ = env
-    await say(ANNA, "/daily")
-    assert "Щоденний бонус" in bot.texts()[-1]
-    await say(ANNA, "/daily")
-    assert "уже забрано" in bot.texts()[-1]
+    app_config.daily_bonus = DailyBonusConfig(min=2, max=2)
+    today = datetime.now(app_config.tz).date()
+
+    def reactions():
+        return [c for c in bot.calls if isinstance(c, SetMessageReaction)]
+
+    for text in ("/daily", "😂😂", "/balance"):  # not counted messages
+        await say(ANNA, text)
+    assert not reactions() and await balance_of(sessionmaker, ANNA) == 10
+    msg = await say(ANNA, "привіт")
+    await say(ANNA, "як справи")  # once a day
+    assert [c.message_id for c in reactions()] == [msg.message_id] and await balance_of(sessionmaker, ANNA) == 12
+    await say(ANNA, "/balance")
+    assert "Бонус дня: +2 · 🔥 серія 1 дн." in bot.texts()[-1]
+
+    async with sessionmaker() as s:
+        member = await s.get(Member, (CHAT.id, ANNA.id))
+        member.daily_last, member.daily_streak = today - timedelta(days=1), 6
+        await s.commit()
+    await say(ANNA, "/stats")
+    assert "🔥 Серія: 6 дн." in bot.texts()[-1]
+    await say(ANNA, "знову я")
+    assert isinstance(bot.calls[-1], SetMessageReaction)  # no message, only the reaction
+    assert await balance_of(sessionmaker, ANNA) == 20  # 2 + 6 for the 7th day in a row
+
+    app_config.daily_bonus.max = 0
     await say(BOHDAN, "привіт")
     async with sessionmaker() as s:
         (await s.get(Member, (CHAT.id, BOHDAN.id))).reputation = -1
         await s.commit()
-    await say(BOHDAN, "/daily")
-    assert "опущений" in bot.texts()[-1]
+    app_config.daily_bonus.max = 2
+    await say(BOHDAN, "привіт усім")  # restricted members get nothing
+    assert len(reactions()) == 2 and await balance_of(sessionmaker, BOHDAN) == 10
 
 
 # ------------------------------------------------------------------ reminders

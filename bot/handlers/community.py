@@ -12,9 +12,9 @@ from aiogram.types import Message
 from bot.context import AppContext
 from bot.db.models import User
 from bot.filters import IsAdmin
-from bot.services import bank, community, daily_bonus, daily_titles
+from bot.services import bank, community, daily_bonus, daily_titles, lending
 from bot.services.community import EconomyError, currency_name, money, plural
-from bot.services.titles import ensure_active, is_restricted, title_for
+from bot.services.titles import is_restricted, loan_limit, title_for
 from bot.utils import tg_name
 
 router = Router(name="community")
@@ -76,12 +76,24 @@ async def resolve_target(message: Message, command: CommandObject, app: AppConte
 # ------------------------------------------------------------------ stats
 
 
+def member_debts(mine: list[tuple[User, int]], lent: list[tuple[User, int]]) -> list[str]:
+    """Lines about loans between members, see lending.by_person."""
+    lines = []
+    for label, people in (("Борг учасникам", mine), ("Позичено іншим", lent)):
+        if people:
+            who = ", ".join(f"{name(u)} {n}" for u, n in people)
+            lines.append(f"🤝 {label}: <b>{sum(n for _, n in people)}</b> ({who})")
+    return lines
+
+
 async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
     async with app.sessionmaker() as session:
         st = await community.member_stats(session, chat_id, user_id, today(app))
         day_titles = await daily_titles.titles_of(session, chat_id, user_id, today(app))
         loan = await bank.active_loan(session, chat_id, user_id)
         savings = await bank.savings_of(session, chat_id, user_id)
+        personal = await lending.by_person(session, chat_id, user_id)
+        bonus = await daily_bonus.describe(session, st.member, today(app)) if st else ""
     if st is None:
         return "🤷 Про цього учасника ще немає статистики"
     eco = app.config.economy
@@ -96,10 +108,11 @@ async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
         f"  за 30 днів: <b>{st.messages.month}</b>\n"
         f"  за весь час: <b>{st.messages.total}</b> ({rank})\n\n"
         f"💰 Баланс: <b>{money(st.member.balance, eco)}</b>\n"
-        + (f"🏦 Борг банку: <b>{loan.debt}</b>\n" if loan else "")
+        + (f"🏦 Борг банку: <b>{bank.split_debt(loan, app.config.bank)}</b>\n" if loan else "")
+        + "".join(f"{line}\n" for line in member_debts(*personal))
         + (f"📥 На депозиті: <b>{savings.total}</b>\n" if savings and savings.total else "")
         + f"⭐️ Репутація: <b>{st.member.reputation:+d}</b> · 🏷 {title_label(st.member.reputation, app)}\n"
-        + (f"🔥 Серія /daily: {streak} дн.\n" if (streak := daily_bonus.current_streak(st.member, today(app))) else "")
+        + (f"{bonus}\n" if bonus else "")
         + (f"🎖 Сьогодні: {', '.join(html.escape(t) + ' дня' for t in day_titles)}\n" if day_titles else "")
         + f"<i>У статистиці з {since}</i>"
     )
@@ -174,12 +187,16 @@ async def balance_cmd(message: Message, command: CommandObject, app: AppContext)
         )
         loan = await bank.active_loan(session, message.chat.id, member.user_id)
         savings = await bank.savings_of(session, message.chat.id, member.user_id)
+        personal = await lending.by_person(session, message.chat.id, member.user_id)
+        bonus = await daily_bonus.describe(session, member, today(app))
         await session.commit()
     who = target[1] if target else "У тебе"
     await message.reply(
         f"💰 {who}: <b>{money(member.balance, eco)}</b>"
-        + (f"\n🏦 Борг банку: {loan.debt}" if loan else "")
+        + (f"\n🏦 Борг банку: {bank.split_debt(loan, app.config.bank)}" if loan else "")
+        + "".join(f"\n{line}" for line in member_debts(*personal))
         + (f"\n📥 На депозиті: {savings.total}" if savings and savings.total else "")
+        + (f"\n{bonus}" if bonus else "")
     )
 
 
@@ -199,16 +216,21 @@ async def pay_cmd(message: Message, command: CommandObject, app: AppContext) -> 
     try:
         async with app.sessionmaker() as session:
             await community.touch_user(session, message.from_user)
-            await ensure_active(session, message.chat.id, message.from_user.id, app.config.reputation)
-            await bank.ensure_no_debt(session, message.chat.id, message.from_user.id, eco)
-            sender, _ = await community.transfer(session, message.chat.id, message.from_user.id, target[0], amount, eco)
+            sender, returned, left = await lending.pay(
+                session, message.chat.id, message.from_user.id, target[0], amount, eco, app.config.reputation
+            )
             await session.commit()
     except EconomyError as err:
         await message.reply(f"❌ {err}")
         return
     await message.reply(
         f"✅ {html.escape(tg_name(message.from_user))} → {target[1]}: <b>{money(amount, eco)}</b>\n"
-        f"Залишок: {money(sender.balance, eco)}"
+        + (
+            f"🤝 У рахунок боргу: {returned}, " + (f"лишилося {left}\n" if left else "борг закрито\n")
+            if returned
+            else ""
+        )
+        + f"Залишок: {money(sender.balance, eco)}"
     )
 
 
@@ -236,13 +258,14 @@ async def rich_text(app: AppContext, chat_id: int) -> str:
     async with app.sessionmaker() as session:
         members = await bank.richest(session, chat_id, 20)
         debts = {x.user_id: x.debt for x in await bank.active_loans(session, chat_id)}
+        personal = await lending.total_debts(session, chat_id)
     if not members:
         return "💰 Поки що гаманців немає"
     lines = [f"💰 <b>Найбагатші</b> ({currency_name(eco)})\n"]
     for i, (m, saved) in enumerate(members):
         place = MEDALS[i] if i < 3 else f"{i + 1}."
-        debt = debts.get(m.user_id)
-        notes = [f"депозит {saved}"] * bool(saved) + [f"борг {debt}"] * bool(debt)
+        parts = (("депозит", saved), ("борг банку", debts.get(m.user_id)), ("борг учасникам", personal.get(m.user_id)))
+        notes = [f"{label} {n}" for label, n in parts if n]
         lines.append(f"{place} {name(m.user)} — {m.balance + saved}" + (f" ({', '.join(notes)})" if notes else ""))
     return "\n".join(lines)
 
@@ -289,7 +312,7 @@ async def titles_text(app: AppContext) -> str:
             if nxt is None
             else (f"{tier.min}" if nxt.min - 1 == tier.min else f"{tier.min}–{nxt.min - 1}")
         )
-        lines.append(f"{span} — <b>{html.escape(tier.title)}</b>")
+        lines.append(f"{span} — <b>{html.escape(tier.title)}</b> · позика до {loan_limit(tier.min, cfg)}")
     lines.append(
         f"\n🚫 «{html.escape(cfg.restricted_title)}» не можуть грати, купувати, переказувати калети, "
         "брати участь у розіграшах, отримувати нагороди дня і ставити оцінки, доки репутація не стане ≥ 0"

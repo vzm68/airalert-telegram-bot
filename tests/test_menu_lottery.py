@@ -70,7 +70,7 @@ async def test_menu_opens_games(env):  # noqa: F811
     menu._menus.clear()
     await say(ANNA, "привіт")
     for page, expected in (
-        ("daily", "Щоденний бонус"), ("slot", "🎰"), ("lottery", "Лотерея дня"), ("shop", "Магазин"),
+        ("slot", "🎰"), ("lottery", "Лотерея дня"), ("shop", "Магазин"),
         ("roulette", "улетка"), ("blackjack", "Блекджек"), ("bank", "Банк чату"),
     ):  # fmt: skip
         await say(ANNA, "/menu")
@@ -80,10 +80,9 @@ async def test_menu_opens_games(env):  # noqa: F811
         assert any(isinstance(c, DeleteMessage) and c.message_id == msg.message_id for c in bot.calls), page
     await say(ANNA, "/menu")
     msg = shown(bot)
-    for page, expected in (("daily", "вже забрано"), ("pole", "слова немає")):  # nothing to open: an alert
-        await bot.press(ANNA, msg, menu.MenuCb(page=page).pack())
-        answer = last(bot, AnswerCallbackQuery)
-        assert answer.show_alert and (expected in answer.text or "уже забрано" in answer.text)
+    await bot.press(ANNA, msg, menu.MenuCb(page="pole").pack())  # nothing to open: an alert
+    answer = last(bot, AnswerCallbackQuery)
+    assert answer.show_alert and "слова немає" in answer.text
 
 
 async def test_menu_is_closed_for_strangers(env):  # noqa: F811
