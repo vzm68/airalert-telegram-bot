@@ -45,6 +45,24 @@ async def test_answers_go_with_their_commands(chat):
     assert await later(100_000) == [] and talk.message_id  # usual messages are never touched
 
 
+async def test_balance_is_closed_by_who_asked(chat):
+    bot, say, later = chat
+
+    def deleted():
+        return [i for c in bot.calls if isinstance(c, DeleteMessages) for i in c.message_ids]
+
+    await say(BOHDAN, "привіт")
+    for text in ("баланс", "/balance @bohdan"):
+        asked = await say(ANNA, text)
+        call = last_sent(bot)
+        msg = as_sent(bot, call)
+        before = deleted()
+        await bot.press(BOHDAN, msg, button(call, "Закрити"))
+        assert deleted() == before
+        await bot.press(ANNA, msg, button(call, "Закрити"))
+        assert deleted() == [*before, asked.message_id, msg.message_id]
+
+
 async def test_errors_go_sooner_and_results_stay(chat):
     bot, say, later = chat
     await say(ANNA, "привіт")

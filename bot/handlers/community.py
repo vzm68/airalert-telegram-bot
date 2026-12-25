@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import html
+import logging
 from datetime import date, datetime
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.context import AppContext
 from bot.db.models import User
@@ -17,6 +20,7 @@ from bot.services.community import EconomyError, currency_name, money, plural
 from bot.services.titles import is_restricted, loan_limit, title_for
 from bot.utils import tg_name
 
+log = logging.getLogger(__name__)
 router = Router(name="community")
 
 MEDALS = ["🥇", "🥈", "🥉"]
@@ -27,6 +31,14 @@ PERIODS = {
     "все": "all", "всі": "all", "all": "all",
 }  # fmt: skip
 PERIOD_TITLE = {"today": "за сьогодні", "week": "за 7 днів", "month": "за 30 днів", "all": "за весь час"}
+
+
+class HideCb(CallbackData, prefix="hide"):
+    """Deletes an answer together with the command. Not named «close»: the cleanup takes that for a panel."""
+
+    user_id: int  # who asked
+    command_id: int
+
 
 group_only = F.chat.type.in_({"group", "supergroup"})
 
@@ -191,13 +203,30 @@ async def balance_cmd(message: Message, command: CommandObject, app: AppContext)
         bonus = await daily_bonus.describe(session, member, today(app))
         await session.commit()
     who = target[1] if target else "У тебе"
+    closing = HideCb(user_id=message.from_user.id, command_id=message.message_id)
     await message.reply(
         f"💰 {who}: <b>{money(member.balance, eco)}</b>"
         + (f"\n🏦 Борг банку: {bank.split_debt(loan, app.config.bank)}" if loan else "")
         + "".join(f"\n{line}" for line in member_debts(*personal))
         + (f"\n📥 На депозиті: {savings.total}" if savings and savings.total else "")
-        + (f"\n{bonus}" if bonus else "")
+        + (f"\n{bonus}" if bonus else ""),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="✖️ Закрити", callback_data=closing.pack())]]
+        ),
     )
+
+
+@router.callback_query(HideCb.filter())
+async def hide_answer(callback: CallbackQuery, callback_data: HideCb) -> None:
+    if callback.from_user.id != callback_data.user_id:
+        await callback.answer("Закрити може той, хто питав")
+        return
+    await callback.answer()
+    msg = callback.message
+    try:
+        await callback.bot.delete_messages(msg.chat.id, [callback_data.command_id, msg.message_id])
+    except TelegramAPIError as err:
+        log.warning("Can't delete an answer with its command: %s", err)
 
 
 @router.message(Command("pay"), group_only)
