@@ -197,3 +197,14 @@ async def test_no_ffmpeg(monkeypatch):
     monkeypatch.setattr(voice.asyncio, "create_subprocess_exec", missing)
     with pytest.raises(VoiceError, match="ffmpeg"):
         await voice.to_frames(b"x", 60)
+
+
+def test_voice_encryption_fits_discord_py():
+    """davey 0.2 needs prepare_transition(); a discord.py that doesn't call it plays nothing but silence."""
+    import inspect
+
+    import davey
+    from discord import gateway, voice_state
+
+    calls = inspect.getsource(gateway) + inspect.getsource(voice_state)
+    assert not hasattr(davey.DaveSession, "prepare_transition") or "prepare_transition(" in calls
