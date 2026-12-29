@@ -9,7 +9,7 @@ from aiogram.types import Message, Voice
 
 from bot.config import DiscordConfig
 from bot.handlers import say as say_handlers
-from bot.services import bank, voice
+from bot.services import bank, discord_watch, voice
 from bot.services.discord_watch import DiscordBridge
 from bot.services.voice import VoiceError
 from tests.test_discord import member, state
@@ -21,9 +21,15 @@ class FakeVoiceClient:
 
     def __init__(self, error=None):
         self.error, self.heard, self.gone = error, [], False
+        self._connection = NS(dave_protocol_version=1, can_encrypt=False, dave_pending_transitions={5: 1})
+        if error != "keys":  # they come a bit later than the connection
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.05, setattr, self._connection, "can_encrypt", True)
+            loop.call_later(0.15, self._connection.dave_pending_transitions.clear)
 
     def play(self, source, *, after):
         assert isinstance(source, discord.AudioSource) and source.is_opus()
+        assert self._connection.can_encrypt and not self._connection.dave_pending_transitions
 
         def run():
             while frame := source.read():
@@ -65,6 +71,8 @@ async def studio(env, monkeypatch):  # noqa: F811
     say_handlers._last.clear()
     say_handlers._queue.clear()
     monkeypatch.setattr(say_handlers, "_playing", asyncio.Lock())
+    monkeypatch.setattr(discord_watch, "SETTLE", 0)
+    monkeypatch.setattr(discord_watch, "KEYS_TIMEOUT", 0.3)
     guild = make_guild()
     app.discord = DiscordBridge("token", DiscordConfig(), None)
     app.discord.guild = lambda: guild
@@ -167,6 +175,7 @@ async def test_failures_give_the_money_back(studio, sessionmaker):
     people(guild, dota, 1)
     for error, file in (
         ("connect", "a"),
+        ("keys", "a"),
         (discord.ClientException("x"), "a"),
         (RuntimeError("x"), "a"),
         (None, "broken"),

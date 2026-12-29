@@ -20,6 +20,8 @@ from bot.services.voice import FRAME, VoiceError
 log = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT = 15  # seconds
+KEYS_TIMEOUT = 12  # for the keys of the end-to-end encryption
+SETTLE = 1.0  # before the first sound and after the last one, or the ends are cut off
 RETRY_DELAYS = (10, 30, 60, 300)  # seconds; the last one repeats
 
 
@@ -263,6 +265,23 @@ class DiscordBridge:
             raise VoiceError("У бота немає прав говорити в цьому каналі Discord")
         return max(allowed, key=lambda b: b[:2])[2]
 
+    async def _wait_for_keys(self, client) -> None:
+        """Voice channels are end-to-end encrypted, and the keys are agreed with the members only after joining.
+        discord.py doesn't wait for that: what is played earlier goes out unencrypted, so nobody hears it."""
+        state, started = client._connection, time.monotonic()
+        while state.dave_protocol_version and not (state.can_encrypt and not state.dave_pending_transitions):
+            if time.monotonic() - started > KEYS_TIMEOUT:
+                log.warning(
+                    "Discord: no voice keys: ready %s, pending %s", state.can_encrypt, state.dave_pending_transitions
+                )
+                raise VoiceError("Discord не дав ключів шифрування для голосу")
+            await asyncio.sleep(0.1)
+        log.info(
+            "Discord: voice keys are ready in %.1f s (protocol %s)",
+            time.monotonic() - started,
+            state.dave_protocol_version,
+        )
+
     async def play(self, frames: list[bytes]) -> None:
         """Join, play 20 ms Opus frames and leave."""
         channel = self.voice_target()  # people may have moved while the message was waiting
@@ -281,10 +300,14 @@ class DiscordBridge:
             loop.call_soon_threadsafe(done.set)
 
         try:
+            await self._wait_for_keys(client)
+            await asyncio.sleep(SETTLE)
+            log.info("Playing %.1f s in %s", len(frames) * FRAME, channel.name)
             client.play(_frames_source(frames), after=after)
             await asyncio.wait_for(done.wait(), len(frames) * FRAME + CONNECT_TIMEOUT)
             if errors:
                 raise errors[0]
+            await asyncio.sleep(SETTLE)
         except (TimeoutError, OSError, self._discord.DiscordException) as err:
             raise VoiceError("зв'язок з голосовим каналом перервався") from err
         finally:
