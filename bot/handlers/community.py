@@ -47,7 +47,7 @@ GROUP_COMMANDS = (
     "stats", "me", "top", "chatstats", "balance", "bal", "pay", "rich", "rep", "give",
     "shop", "additem", "delitem", "purchases", "slot", "spin", "duel", "lottery", "ticket", "lotto",
     "random", "giveaway", "day", "bank", "loan", "borrow", "repay",
-    "deposit", "withdraw",
+    "deposit", "withdraw", "say",
 )  # fmt: skip
 
 

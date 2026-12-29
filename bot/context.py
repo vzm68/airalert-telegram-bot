@@ -15,6 +15,7 @@ from bot.services.crypto import CryptoClient
 from bot.services.currency import CurrencyClient
 from bot.services.discord_watch import DiscordBridge
 from bot.services.http import Http
+from bot.services.latest import LatestMessages
 from bot.services.outages import OutageService
 from bot.services.tuya import TuyaClient
 from bot.services.weather import WeatherClient
@@ -35,6 +36,7 @@ class AppContext:
     outages: OutageService = field(init=False)
     tuya: TuyaClient = field(init=False)
     cleaner: Cleaner = field(init=False)
+    latest: LatestMessages = field(default_factory=LatestMessages)
     discord: DiscordBridge | None = None  # set in main() when DISCORD_TOKEN is configured
 
     def __post_init__(self) -> None:

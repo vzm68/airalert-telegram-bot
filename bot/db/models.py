@@ -315,6 +315,31 @@ class RouletteBet(Base):
     amount: Mapped[int] = mapped_column(Integer)
 
 
+class CrashRound(Base):
+    """One flight of the shared rocket."""
+
+    __tablename__ = "crash_rounds"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    opener_id: Mapped[int] = mapped_column(BigInteger)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    phase: Mapped[str] = mapped_column(String(8), index=True)  # betting | flying | done
+    closes_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reached: Mapped[int | None] = mapped_column(Integer, nullable=True)  # index in crash.STEPS; None = no flight
+
+
+class CrashBet(Base):
+    __tablename__ = "crash_bets"
+    __table_args__ = (UniqueConstraint("round_id", "user_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    round_id: Mapped[int] = mapped_column(ForeignKey("crash_rounds.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    amount: Mapped[int] = mapped_column(Integer)
+    step: Mapped[int | None] = mapped_column(Integer, nullable=True)  # where the money was taken
+
+
 class BlackjackRound(Base):
     """One deal at the shared blackjack table."""
 

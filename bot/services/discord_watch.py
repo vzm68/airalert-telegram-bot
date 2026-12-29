@@ -15,9 +15,11 @@ from dataclasses import dataclass, field
 from itertools import chain, repeat
 
 from bot.config import DiscordConfig
+from bot.services.voice import FRAME, VoiceError
 
 log = logging.getLogger(__name__)
 
+CONNECT_TIMEOUT = 15  # seconds
 RETRY_DELAYS = (10, 30, 60, 300)  # seconds; the last one repeats
 
 
@@ -122,17 +124,39 @@ class VoiceEvents:
         return text
 
 
+def _frames_source(frames: list[bytes]):
+    import discord
+
+    class Frames(discord.AudioSource):
+        def __init__(self) -> None:
+            self._frames = iter(frames)
+
+        def read(self) -> bytes:
+            return next(self._frames, b"")
+
+        def is_opus(self) -> bool:
+            return True
+
+    return Frames()
+
+
 class DiscordBridge:
-    def __init__(self, token: str, cfg: DiscordConfig, send: Callable[[str], Awaitable[None]]) -> None:
+    def __init__(
+        self,
+        token: str,
+        cfg: DiscordConfig,
+        # (text, id of the message to replace if it is the last one) -> id of the new one
+        send: Callable[[str, int | None], Awaitable[int | None]],
+    ) -> None:
         import discord  # imported lazily: tests and Discord-less setups don't need a client
 
         self._discord = discord
-        # we only watch voice channels, never join them: skip the "voice will NOT be supported" warnings
-        discord.VoiceClient.warn_nacl = discord.VoiceClient.warn_dave = False
         self.token = token
         self.cfg = cfg
         self.send = send
         self.events = VoiceEvents(cfg)
+        self._sending = asyncio.Lock()  # several people may join at once
+        self._join: tuple[int, int] | None = None  # the last message about a join: id, channel
         intents = discord.Intents.none()
         intents.guilds = True
         intents.members = True
@@ -202,12 +226,69 @@ class DiscordBridge:
             snap.online.append(OnlineMember(m.display_name, status, self._activity(m)))
         return snap
 
-    async def _notify(self, text: str | None) -> None:
+    async def _notify(self, text: str | None, old_id: int | None = None) -> int | None:
         if text:
             try:
-                await self.send(text)
+                return await self.send(text, old_id)
             except Exception:  # noqa: BLE001
                 log.exception("Failed to forward a Discord event")
+        return None
+
+    async def _notify_join(self, text: str | None, channel_id: int) -> None:
+        """Joins in a row are one message: the next one replaces it."""
+        if not text:
+            return
+        async with self._sending:
+            old_id = self._join[0] if self.cfg.merge_joins and self._join and self._join[1] == channel_id else None
+            sent = await self._notify(text, old_id)
+            self._join = (sent, channel_id) if sent else None
+
+    # ------------------------------------------------------------------ playing
+
+    def voice_target(self):
+        """The voice channel with most people who can hear; an error for the user if there is none."""
+        guild = self.guild()
+        if guild is None:
+            raise VoiceError("Discord зараз недоступний")
+        busy = []
+        for channel in guild.voice_channels:
+            humans = [m for m in channel.members if not m.bot]
+            hearing = sum(1 for m in humans if not (m.voice and (m.voice.self_deaf or m.voice.deaf)))
+            if channel != guild.afk_channel and hearing:
+                busy.append((hearing, len(humans), channel))
+        if not busy:
+            raise VoiceError("У голосових Discord зараз нікому слухати")
+        allowed = [b for b in busy if (p := b[2].permissions_for(guild.me)).connect and p.speak]
+        if not allowed:
+            raise VoiceError("У бота немає прав говорити в цьому каналі Discord")
+        return max(allowed, key=lambda b: b[:2])[2]
+
+    async def play(self, frames: list[bytes]) -> None:
+        """Join, play 20 ms Opus frames and leave."""
+        channel = self.voice_target()  # people may have moved while the message was waiting
+        if channel.guild.voice_client:  # left from a failure
+            await channel.guild.voice_client.disconnect(force=True)
+        try:
+            client = await channel.connect(timeout=CONNECT_TIMEOUT, reconnect=False, self_deaf=True)
+        except (TimeoutError, self._discord.DiscordException) as err:
+            raise VoiceError("не вдалося зайти в голосовий канал") from err
+        loop, done = asyncio.get_running_loop(), asyncio.Event()
+        errors: list[Exception] = []
+
+        def after(error: Exception | None) -> None:  # called from the thread of the player
+            if error:
+                errors.append(error)
+            loop.call_soon_threadsafe(done.set)
+
+        try:
+            client.play(_frames_source(frames), after=after)
+            await asyncio.wait_for(done.wait(), len(frames) * FRAME + CONNECT_TIMEOUT)
+            if errors:
+                raise errors[0]
+        except (TimeoutError, OSError, self._discord.DiscordException) as err:
+            raise VoiceError("зв'язок з голосовим каналом перервався") from err
+        finally:
+            await client.disconnect(force=True)
 
     # ------------------------------------------------------------------ events
 
@@ -231,9 +312,12 @@ class DiscordBridge:
             others = [m.display_name for m in after.channel.members if m.id != member.id and not m.bot]
             muted, deafened = after.self_mute or after.mute, after.self_deaf or after.deaf
             text = self.events.joined(member.id, member.display_name, after.channel.name, others, muted, deafened)
-            await self._notify(text)
+            await self._notify_join(text, after.channel.id)
         elif was and not now:
-            await self._notify(self.events.left(self._humans_in_voice(guild)))
+            remaining = self._humans_in_voice(guild)
+            if not remaining:
+                self._join = None
+            await self._notify(self.events.left(remaining))
         if now and after.self_stream and not (was and before.self_stream):
             activity = self._activity(member)
             activity = activity.split(" ", 1)[1] if activity else None

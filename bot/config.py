@@ -257,12 +257,25 @@ class BlackjackConfig(BaseModel):
     max_players: int = Field(default=7, ge=1, le=10)  # one deck is enough for 10
 
 
+class CrashConfig(BaseModel):
+    enabled: bool = True
+    betting_seconds: int = Field(default=30, ge=10)
+    extend_seconds: int = Field(default=10, ge=0)  # a new player leaves everybody at least this long to join
+    step_seconds: float = Field(default=3, ge=0)  # between multipliers (Telegram limits message edits)
+    chips: list[int] = Field(default_factory=lambda: [5, 10, 25], min_length=1)  # multiples of 5
+    max_bet: int = Field(default=25, ge=5)  # per member per round
+    edge: float = Field(default=0.05, ge=0, lt=1)  # the bank's advantage
+    # all players together can't win more than this share of the bank in one round
+    bank_share: float = Field(default=0.1, gt=0, le=1)
+
+
 class GamesConfig(BaseModel):
     slot: SlotConfig = Field(default_factory=SlotConfig)
     duel: DuelConfig = Field(default_factory=DuelConfig)
     lottery: LotteryConfig = Field(default_factory=LotteryConfig)
     roulette: RouletteConfig = Field(default_factory=RouletteConfig)
     blackjack: BlackjackConfig = Field(default_factory=BlackjackConfig)
+    crash: CrashConfig = Field(default_factory=CrashConfig)
 
 
 class GiveawayConfig(BaseModel):
@@ -325,8 +338,19 @@ class DiscordConfig(BaseModel):
     chat_id: int | None = None  # Telegram chat for notifications; empty = the first of CHATS
     cooldown_minutes: int = Field(default=5, ge=0)  # per member, for join and stream notifications
     notify_join: bool = True
+    merge_joins: bool = True  # a join replaces the message about the previous one if it is the last in the chat
     notify_empty: bool = True  # everyone has left the voice channels
     notify_stream: bool = True
+
+
+class SayConfig(BaseModel):
+    """/say: a Telegram voice message is played in a Discord voice channel."""
+
+    enabled: bool = True
+    price: int = Field(default=3, ge=0)  # goes to the bank; given back if it could not be played
+    max_seconds: int = Field(default=60, ge=1)
+    cooldown_seconds: int = Field(default=120, ge=0)  # per member
+    queue: int = Field(default=5, ge=1)  # voice messages waiting at once
 
 
 class CleanupConfig(BaseModel):
@@ -359,6 +383,7 @@ class AppConfig(BaseModel):
     wheel: WheelConfig = Field(default_factory=WheelConfig)
     box: BoxConfig = Field(default_factory=BoxConfig)
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
+    say: SayConfig = Field(default_factory=SayConfig)
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
     places: list[Place] = Field(default_factory=list)
     cameras: list[Camera] = Field(default_factory=list)

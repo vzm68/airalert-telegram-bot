@@ -14,7 +14,7 @@ dependencies = [
     "tinytuya>=1.16",
     "psutil>=6",
     "tzdata",
-    "discord.py>=2.4",
+    "discord.py[voice]>=2.7",
 ]
 
 [project.optional-dependencies]

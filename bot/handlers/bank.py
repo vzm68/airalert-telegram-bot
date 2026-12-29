@@ -50,11 +50,15 @@ REMINDERS = [
 
 
 class BankCb(CallbackData, prefix="bank"):
-    action: str  # loan | repay | deposit | withdraw | mine | close
+    action: str  # loan | repay | deposit | withdraw | mine | terms | panel | close
     amount: int = 0
 
 
 # ------------------------------------------------------------------ panel
+
+
+def button(text: str, action: str, amount: int = 0) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=BankCb(action=action, amount=amount).pack())
 
 
 async def panel(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
@@ -70,15 +74,6 @@ async def panel(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardMarku
     blocks = [
         f"🏦 <b>Банк чату</b>\n\nУ касі: <b>{money(available, eco)}</b>"
         + (f"\nСума вкладів: <b>{owed}</b>" if owed else ""),
-        "Сюди йде все, що програно в іграх, комісії та покупки в магазині. Звідси платяться виграші",
-        f"💸 <b>Позика</b> на {cfg.loan_days} дн. з комісією {cfg.interest:.0%}. Ліміт залежить від титулу (/titles), "
-        f"у його межах можна добирати, строк рахується від першої позики. Борг забереться сам, "
-        f"щойно на балансі вистачить на нього і ще {cfg.reserve:.0%} запасу. З боргом не можна робити перекази"
-        + (f", за прострочення −{cfg.overdue_penalty} репутації щодня" if cfg.overdue_penalty else ""),
-        f"✂️ Раз на день у випадковий час банк списує в рахунок боргу {cfg.levy:.0%} балансу, "
-        f"а з прострочених {cfg.levy_overdue:.0%}",
-        f"📥 <b>Депозит</b>: +{cfg.deposit_weekly:.0%} за тиждень. Вклади працюють у касі, тож якщо вона порожня, "
-        "виплати доведеться почекати в черзі",
     ]
     if queue:
         lines = [f"{i}. {html.escape(names[x.user_id])} — {x.pending}" for i, x in enumerate(queue[:MAX_DEBTORS], 1)]
@@ -102,21 +97,35 @@ async def panel(app: AppContext, chat_id: int) -> tuple[str, InlineKeyboardMarku
             lines.append(f"…і ще {len(loans) - MAX_DEBTORS}")
         blocks.append("📒 <b>Боржники банку</b>\n" + "\n".join(lines))
     amounts = [] if queue else [a for a in cfg.amounts if a <= bank.loanable(available, cfg)]
-    if amounts:
-        blocks.append(
-            "Будь-яка сума: <code>/loan 30</code>, <code>/deposit 30</code>, <code>/withdraw 30</code>, "
-            "борг частинами: <code>/repay 20</code>"
-        )
-    elif not queue:
+    if not amounts and not queue:
         blocks.append("Поки що позичати майже нічого: чекаємо, доки хтось програє 😏")
-
-    def button(text: str, action: str, amount: int = 0) -> InlineKeyboardButton:
-        return InlineKeyboardButton(text=text, callback_data=BankCb(action=action, amount=amount).pack())
 
     rows = [[button(f"💸 {a}", "loan", a) for a in amounts]] if amounts else []
     rows.append([button(f"📥 {a}", "deposit", a) for a in cfg.amounts])
     rows.append([button("👤 Мій рахунок", "mine"), button("📤 Зняти депозит", "withdraw")])
-    rows.append([button("✅ Повернути борг", "repay"), button("✖️ Закрити", "close")])
+    rows.append([button("✅ Повернути борг", "repay"), button("📜 Умови банку", "terms")])
+    rows.append([button("✖️ Закрити", "close")])
+    return "\n\n".join(blocks), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def terms(app: AppContext) -> tuple[str, InlineKeyboardMarkup]:
+    """How the bank works, a page of the panel."""
+    cfg = app.config.bank
+    blocks = [
+        "📜 <b>Умови банку</b>",
+        "💰 У касу йде все, що програно в іграх, комісії та покупки в магазині. З неї платяться виграші",
+        f"💸 <b>Позика</b> на {cfg.loan_days} дн. з комісією {cfg.interest:.0%}. Ліміт залежить від титулу (/titles), "
+        f"у його межах можна добирати, строк рахується від першої позики. Борг забереться сам, "
+        f"щойно на балансі вистачить на нього і ще {cfg.reserve:.0%} запасу. З боргом не можна робити перекази"
+        + (f", за прострочення −{cfg.overdue_penalty} репутації щодня" if cfg.overdue_penalty else ""),
+        f"✂️ Раз на день у випадковий час банк списує в рахунок боргу {cfg.levy:.0%} балансу, "
+        f"а з прострочених {cfg.levy_overdue:.0%}",
+        f"📥 <b>Депозит</b>: +{cfg.deposit_weekly:.0%} за тиждень. Вклади працюють у касі, тож якщо вона порожня, "
+        "виплати доведеться почекати в черзі",
+        "⌨️ Будь-яка сума: <code>/loan 30</code>, <code>/deposit 30</code>, <code>/withdraw 30</code>, "
+        "борг частинами: <code>/repay 20</code>",
+    ]
+    rows = [[button("⬅️ Банк", "panel"), button("✖️ Закрити", "close")]]
     return "\n\n".join(blocks), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -309,6 +318,14 @@ async def _repay_button(app: AppContext, chat_id: int, user: TgUser) -> tuple[st
     return f"Борг {loan.debt}, а в тебе {have}. Натисни ще раз, щоб віддати всі {have}. Менше: /repay 5", False
 
 
+async def _edit(callback: CallbackQuery, text: str, kb: InlineKeyboardMarkup) -> None:
+    msg = callback.message
+    try:
+        await callback.bot.edit_message_text(text, chat_id=msg.chat.id, message_id=msg.message_id, reply_markup=kb)
+    except TelegramAPIError as err:
+        log.warning("Failed to refresh the bank panel: %s", err)
+
+
 @router.callback_query(BankCb.filter())
 async def bank_button(callback: CallbackQuery, callback_data: BankCb, app: AppContext) -> None:
     msg, user = callback.message, callback.from_user
@@ -318,6 +335,10 @@ async def bank_button(callback: CallbackQuery, callback_data: BankCb, app: AppCo
             await callback.bot.delete_message(msg.chat.id, msg.message_id)
         except TelegramAPIError as err:
             log.warning("Can't delete the bank panel: %s", err)
+        return
+    if callback_data.action in ("terms", "panel"):
+        await callback.answer()
+        await _edit(callback, *(terms(app) if callback_data.action == "terms" else await panel(app, msg.chat.id)))
         return
     try:
         if callback_data.action == "repay":
@@ -335,11 +356,7 @@ async def bank_button(callback: CallbackQuery, callback_data: BankCb, app: AppCo
         return
     await callback.answer(answer[:200], show_alert=True)
     if done:
-        text, kb = await panel(app, msg.chat.id)
-        try:
-            await callback.bot.edit_message_text(text, chat_id=msg.chat.id, message_id=msg.message_id, reply_markup=kb)
-        except TelegramAPIError as err:
-            log.warning("Failed to refresh the bank panel: %s", err)
+        await _edit(callback, *await panel(app, msg.chat.id))
 
 
 # ------------------------------------------------------------------ jobs

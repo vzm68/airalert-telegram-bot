@@ -10,6 +10,7 @@ from bot.handlers import (
     box,
     common,
     community,
+    crash,
     daily_titles,
     games,
     giveaway,
@@ -21,6 +22,7 @@ from bot.handlers import (
     reactions,
     reminders,
     roulette,
+    say,
     shop,
     wheel,
 )
@@ -43,6 +45,7 @@ def build_router() -> Router:
         games.router,
         roulette.router,
         blackjack.router,
+        crash.router,
         bank.router,
         lending.router,
         box.router,
@@ -50,6 +53,7 @@ def build_router() -> Router:
         giveaway.router,
         daily_titles.router,
         reminders.router,
+        say.router,
         wheel.router,  # last: plain one-word messages may be guesses
     )
     root.include_router(allowed)

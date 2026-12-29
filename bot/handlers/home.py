@@ -21,6 +21,8 @@ from bot.services.tuya import format_readings
 log = logging.getLogger(__name__)
 router = Router(name="home")
 
+ALERT_ICONS = {"red": "🔴 тривога, червоний рівень", "yellow": "🟡 тривога, жовтий рівень"}
+
 
 @router.message(Command("cam", "cam1"), flags={"throttle": 15})
 async def cam_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
@@ -99,7 +101,7 @@ async def alerts_text(app: AppContext) -> str:
     async with app.sessionmaker() as session:
         for region in app.config.alerts.regions:
             st = await get_state(session, alert_key(region.uid), {"active": False})
-            icon = "🔴 тривога" if st["active"] else "🟢 тихо"
+            icon = ALERT_ICONS.get(st.get("level"), "🔴 тривога") if st["active"] else "🟢 тихо"
             lines.append(f"{html.escape(region.name)}: {icon}")
     lines.append(f"\n<i>Перевірено {datetime.now(UTC).astimezone(app.config.tz):%H:%M}</i>")
     lines.append('🗺 <a href="https://alerts.in.ua">Мапа тривог</a>')

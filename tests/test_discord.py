@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace as NS
 
 import discord
@@ -6,6 +7,7 @@ from bot.config import DiscordConfig
 from bot.services.discord_watch import DiscordBridge, OnlineMember, Snapshot, VoiceEvents, VoiceMember, VoiceRoom
 from tests.test_dispatch import (
     ANNA,
+    CHAT,
     env,  # noqa: F401  (fixture)
     env_app,
 )
@@ -70,12 +72,13 @@ def test_voice_events_disabled():
 def make_bridge():
     sent = []
 
-    async def send(text):
+    async def send(text, old_id=None):
         sent.append(text)
+        return len(sent)
 
     bridge = DiscordBridge("token", DiscordConfig(guild_id=5, cooldown_minutes=5), send)
-    afk = NS(name="AFK", members=[], position=9)
-    room = NS(name="Загальний", members=[], position=0)
+    afk = NS(id=90, name="AFK", members=[], position=9)
+    room = NS(id=10, name="Загальний", members=[], position=0)
     guild = NS(id=5, name="Хата", voice_channels=[room, afk], stage_channels=[], afk_channel=afk, members=[])
     bridge.guild = lambda: guild
     return bridge, guild, room, afk, sent
@@ -109,6 +112,75 @@ async def test_bridge_voice_flow():
     await bridge.on_voice_state_update(vasya, state(room, stream=True), state(afk))
     assert sent[-1] == "🔇 У голосових Discord нікого не лишилось 🥺"  # AFK and bots don't count
     assert len(sent) == 3
+
+
+async def test_joins_in_a_row_are_one_message(env):  # noqa: F811
+    from aiogram.methods import DeleteMessage, SendMessage
+
+    bot, say, _ = env
+    bridge, guild, room, _afk, _ = make_bridge()
+    other = NS(id=11, name="Дота", members=[], position=1)
+    guild.voice_channels.append(other)
+    people = iter(range(1, 100))
+
+    async def send(text, old_id=None):
+        return await env_app(bot).latest.send_instead(bot, CHAT.id, text, old_id)
+
+    bridge.send = send
+
+    async def join(channel=room):
+        """Whether the previous message was replaced."""
+        i, count = next(people), len(bot.calls)
+        m = member(i, f"М{i}", guild)
+        channel.members.append(m)
+        previous = bot.next_id
+        await bridge.on_voice_state_update(m, state(), state(channel))
+        sent, *deleted = bot.calls[count:]
+        assert isinstance(sent, SendMessage)
+        assert all(isinstance(c, DeleteMessage) and c.message_id == previous for c in deleted)
+        return bool(deleted)
+
+    assert not await join()
+    assert await join()
+    assert await join()
+    texts = [c.text for c in bot.calls if isinstance(c, SendMessage)]
+    assert texts[-1] == "🔊 <b>М3</b> заходить у «Загальний»\n\nТам уже:\n• М1\n• М2"
+
+    await say(ANNA, "привіт")  # somebody has written after it
+    assert not await join()
+    assert await join()
+    assert not await join(other)  # another channel
+
+    for channel in (room, other):
+        for m in list(channel.members):
+            channel.members.remove(m)
+            await bridge.on_voice_state_update(m, state(channel), state())
+    assert "нікого не лишилось" in bot.calls[-1].text
+    assert not await join()
+
+    joined = [member(i, f"М{i}", guild) for i in (50, 51, 52)]  # at once
+    count, previous = len(bot.calls), bot.next_id
+    room.members += joined
+    await asyncio.gather(*(bridge.on_voice_state_update(m, state(), state(room)) for m in joined))
+    deleted = [c.message_id for c in bot.calls[count:] if isinstance(c, DeleteMessage)]
+    assert deleted == [previous, previous + 1, previous + 2] and bot.next_id == previous + 3
+
+    bridge.cfg.merge_joins = False
+    assert not await join()
+
+
+async def test_a_join_is_announced_even_if_the_old_message_is_gone(env, monkeypatch):  # noqa: F811
+    from aiogram.exceptions import TelegramBadRequest
+
+    bot, _say, _ = env
+    latest = env_app(bot).latest
+    first = await latest.send_instead(bot, CHAT.id, "а")
+
+    async def gone(*_args, **_kwargs):
+        raise TelegramBadRequest(method=None, message="message to delete not found")
+
+    monkeypatch.setattr(type(bot), "delete_message", gone)
+    assert await latest.send_instead(bot, CHAT.id, "б", first) == first + 1
 
 
 async def test_bridge_snapshot():

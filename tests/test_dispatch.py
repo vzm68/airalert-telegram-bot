@@ -32,7 +32,10 @@ class RecordingBot(Bot):
     dice_values: list[int] = []
 
     async def __call__(self, method, request_timeout=None):
-        return await self._app.cleaner.on_request(self._record, self, method)
+        async def through_cleaner(bot, method):
+            return await self._app.cleaner.on_request(self._record, bot, method)
+
+        return await self._app.latest.on_request(through_cleaner, self, method)
 
     async def _record(self, _bot, method):
         from aiogram.methods import SendDice, SendMessage
@@ -73,6 +76,7 @@ async def env(sessionmaker, app_config, monkeypatch):
     )  # fmt: skip
     bot._app = app
     dp = Dispatcher(app=app)
+    dp.message.outer_middleware(app.latest.on_message)
     dp.message.outer_middleware(StatsMiddleware())
     dp.message.outer_middleware(WordsMiddleware())
     dp.message.outer_middleware(app.cleaner.on_message)

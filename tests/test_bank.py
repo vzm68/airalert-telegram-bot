@@ -395,6 +395,19 @@ async def test_overdue_loan_costs_reputation(env, sessionmaker):  # noqa: F811
     assert "Спершу поверни борг" in bot.texts()[-1]
 
 
+async def test_terms_are_a_page_of_the_panel(env):  # noqa: F811
+    bot, say, _ = env
+    await say(ANNA, "/bank")
+    call = last_sent(bot)
+    msg = as_sent(bot, call)
+    assert "У касі" in call.text and "комісі" not in call.text and "/loan" not in call.text
+    await bot.press(ANNA, msg, button(call, "Умови банку"))
+    page = bot.calls[-1]
+    assert page.message_id == msg.message_id and "20%" in page.text and "+15%" in page.text and "/loan 30" in page.text
+    await bot.press(ANNA, msg, button(page, "Банк"))
+    assert bot.calls[-1].text == call.text
+
+
 async def test_deposit_buttons(env, sessionmaker):  # noqa: F811
     bot, say, _ = env
     await say(ANNA, "/bank")

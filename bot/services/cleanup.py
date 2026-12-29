@@ -27,7 +27,7 @@ from bot.db.models import CleanupMessage
 
 log = logging.getLogger(__name__)
 
-TABLES = {"rl", "bj", "slot"}  # callback prefixes of games
+TABLES = {"rl", "bj", "cr", "slot"}  # callback prefixes of games
 # commands that only show something; the answers to all others (transfers, loans, titles...) stay
 SHOWING = {
     "stats", "me", "top", "chatstats", "balance", "bal", "rich", "rep", "titles", "help", "shop", "purchases",

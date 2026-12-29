@@ -117,6 +117,16 @@ chips = [1, 5, 10, 25, 50]
 max_bet = 100        # before doubling
 max_players = 7
 
+[games.crash]      # /crash: one shared rocket, take the money before it explodes
+enabled = true
+betting_seconds = 30
+extend_seconds = 10
+step_seconds = 3     # between multipliers
+chips = [5, 10, 25]  # multiples of 5, so that every payout is whole
+max_bet = 25
+edge = 0.05          # the bank's advantage
+bank_share = 0.1     # all players together can't win more than this share of the bank in a round
+
 [games.lottery]    # /lottery: daily draw at economy.rewards_time, winner takes the pot minus the fee
 ticket_price = 2
 max_tickets_per_day = 50
@@ -169,7 +179,7 @@ end = 23:00:00
 [cleanup]          # the bot deletes its old messages from the group; seconds, 0 = never
 enabled = true
 panels = 180       # bank, menu, shop: since the last tap
-tables = 300       # finished roulette and blackjack, slot
+tables = 300       # finished roulette, blackjack and crash, slot
 answers = 300      # /balance, /stats, /top... together with the command
 errors = 60        # errors and hints
 
@@ -178,8 +188,16 @@ guild_id = 0       # server ID: Developer Mode -> right click on the server -> C
 # chat_id = -100123   # Telegram chat for notifications; default = the first of CHATS
 cooldown_minutes = 5  # per member, for join and stream notifications
 notify_join = true    # someone joined a voice channel
+merge_joins = true    # a join replaces the message about the previous one if nobody has written after it
 notify_empty = true   # everyone has left the voice channels
 notify_stream = true  # someone started screen sharing (Go Live)
+
+[say]              # /say in reply to a voice message plays it in Discord; the bot needs Connect and Speak there
+enabled = true
+price = 3             # goes to the bank; given back if it could not be played
+max_seconds = 60
+cooldown_seconds = 120  # per member
+queue = 5             # voice messages waiting at once
 
 # A place = an address you care about. Every field except id/name is optional:
 #   ip     - static public IP of the home router; pinged to detect power loss

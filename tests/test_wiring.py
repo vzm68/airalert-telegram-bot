@@ -41,6 +41,7 @@ async def test_app_wiring(sessionmaker, app_config):
         "wheel_reveal",
         "roulette",
         "blackjack",
+        "crash",
         "bank",
         "bank_catchup",
         "levy",

@@ -18,6 +18,7 @@ from bot.handlers import community, info
 from bot.handlers.bank import show_bank
 from bot.handlers.blackjack import open_table as open_blackjack
 from bot.handlers.common import HELP
+from bot.handlers.crash import open_table as open_crash
 from bot.handlers.daily_titles import day_text
 from bot.handlers.games import alert_text, delete_quietly, open_slot
 from bot.handlers.home import alerts_text, outages_text, power_text, sensors_text
@@ -57,7 +58,7 @@ SECTIONS: dict[str, tuple[str, list[tuple[str, str]]]] = {
         "⚔️ <code>/duel @user 10</code> — дуель на кубиках\n"
         "🎁 <code>/random 1h Пиво</code> — розіграш",
         [("slot", "🎰 Слот"), ("roulette", "🎯 Рулетка"), ("blackjack", "🃏 Блекджек"),
-         ("lottery", "🎟 Лотерея"),
+         ("crash", "🚀 Краш"), ("lottery", "🎟 Лотерея"),
          ("pole", "🎡 Поле чудес"), ("shop", "🛒 Магазин"), ("bank", "🏦 Банк")],
     ),
 }  # fmt: skip
@@ -115,6 +116,11 @@ async def _blackjack(app: AppContext, chat_id: int, user: TgUser) -> str | None:
     return None
 
 
+async def _crash(app: AppContext, chat_id: int, user: TgUser) -> str | None:
+    await open_crash(app.bot, app, chat_id, user)
+    return None
+
+
 async def _bank(app: AppContext, chat_id: int, user: TgUser) -> str | None:
     await show_bank(app.bot, app, chat_id)
     return None
@@ -136,7 +142,7 @@ async def _shop(app: AppContext, chat_id: int, user: TgUser) -> str | None:
 
 
 ACTIONS: dict[str, Callable[[AppContext, int, TgUser], Awaitable[str | None]]] = {
-    "slot": _slot, "roulette": _roulette, "blackjack": _blackjack, "lottery": _lottery,
+    "slot": _slot, "roulette": _roulette, "blackjack": _blackjack, "crash": _crash, "lottery": _lottery,
     "pole": _pole, "shop": _shop, "bank": _bank,
 }  # fmt: skip
 

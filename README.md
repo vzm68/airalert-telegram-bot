@@ -2,14 +2,14 @@
 
 A private Telegram bot for a group chat. It does the following:
 
-- 🚨 **Air-raid alerts**: start and end, with the duration (via [alerts.in.ua](https://alerts.in.ua)).
+- 🚨 **Air-raid alerts**: start, level (yellow or red) and its changes, end with the duration (via [alerts.in.ua](https://alerts.in.ua)).
 - 💡 **Power monitoring**: pings home routers' static IPs and reports when power goes off or comes back, with a hint from the outage schedule.
 - 🔌 **Outage schedules**: YASNO for Kyiv, DTEK for Kyiv region. `/outages` shows them, and the bot posts when a schedule is published or changed.
 - ☀️ **Morning digest** at 09:00, in one message: weather, the night's alerts, power, schedules, sensors, exchange rates and crypto.
 - 📊 **Group statistics**: messages per member for today, 7 days, 30 days and all time, plus activity ratings. Stickers, emoji-only messages and commands are not counted. More than 5 GIFs or tiny messages in a minute bring a warning, and that member's messages are not counted for 10 minutes.
 - 💰 **Kalet economy**: everyone starts with 10. Every night the day's top 3 get +10 / +5 / +3 and everyone else who wrote gets +1. `/pay` sends kalets to another member.
 - 🛒 **Shop**: admins add items (often real-life ones), members buy them with kalets.
-- 🎰 **Games**: `/slot` (one message with buttons per player), dice duels `/duel` (played inside the challenge message), a daily lottery `/lottery` (one shared message with buy buttons, reminders during the day once somebody has bought a ticket, full refund if there was only one player), European roulette `/roulette`: one shared table, anyone bets with buttons for 60 seconds (numbers: `/bet 17 5`), one spin for all; blackjack `/blackjack`: one shared table, everybody plays against the dealer at the same time with buttons (hit, stand, double), a win pays 1:1 and a blackjack 3:2.
+- 🎰 **Games**: `/slot` (one message with buttons per player), dice duels `/duel` (played inside the challenge message), a daily lottery `/lottery` (one shared message with buy buttons, reminders during the day once somebody has bought a ticket, full refund if there was only one player), European roulette `/roulette`: one shared table, anyone bets with buttons for 60 seconds (numbers: `/bet 17 5`), one spin for all; blackjack `/blackjack`: one shared table, everybody plays against the dealer at the same time with buttons (hit, stand, double), a win pays 1:1 and a blackjack 3:2; crash `/crash`: one shared rocket, the multiplier grows in steps up to x5 and everybody taps to take the money before it explodes (the bank's edge is 5%, a round can't cost the bank more than 10% of the till).
 - 🏦 **Bank** `/bank`: losses in games, fees and shop spending go to the group's bank, and it pays the winnings in slot, roulette and blackjack (if it is empty, the game adds the rest). It starts with 10 kalets per member active in the last 7 days; while it has less, it gets +1 a day per member who wrote.
   - Loans: buttons or `/loan 30`, for 7 days at 20% interest, at most half of the bank. Every title has its credit limit (`loan` in `[reputation] titles`, 10 to 300); within it a member can take more at any time, the day of return stays that of the first loan. The debt is taken automatically once the balance covers it plus a reserve of 20% of the loan; `/repay` returns it earlier, `/repay 20` a part of it. No transfers or deposits while in debt; once a day at a random moment 10% of the balance (25% when overdue) goes towards the debt; debtors are reminded at 12:00 and 19:00; an overdue debt costs 2 reputation a day (never below 0).
   - Loans between members: `/borrow @user 30` (or as a reply), the lender agrees or refuses with a button. No interest and no due day; `/pay` to the lender covers the debt first. Members who owe the bank can't lend, and can `/pay` only to give such a debt back. Personal debts are shown in `/balance`, `/stats` and `/rich`.
@@ -23,7 +23,8 @@ A private Telegram bot for a group chat. It does the following:
 - 🎁 **Giveaways**: `/random 1h Сюрстремінг` posts a message with a join button, and a random winner is picked when time is up.
 - ⭐️ **Reputation from reactions**: 👍 ❤️ 🔥 on someone's message gives the author +1, 👎 💩 gives −1. Every night the day's top 3 also get +10 / +5 / +3 and everyone else who wrote gets +1; votes for the same person count 4 at a time, then not for 5 minutes; silent members lose 1, then 2, then 3… for each silent day in a row (at most 5 a day). Reputation gives a title (`/titles`). Below 0 the title is «опущений», and that member is locked out of games, the shop, transfers, giveaways, daily rewards and voting.
 - 🌡 Weather (Open-Meteo), 💱 NBU and Monobank rates, 🪙 crypto (Binance), 🏠 Tuya sensors, 📷 RTSP cameras.
-- 🎮 Discord: `/discord` shows who is online and in voice; the main chat is told when someone joins a voice channel, starts streaming, or when everyone has left.
+- 🎙 `/say` in reply to a voice message: the bot joins the Discord voice channel with most people and plays it there (3 kalets, needs the *Connect* and *Speak* permissions and ffmpeg).
+- 🎮 Discord: `/discord` shows who is online and in voice; the main chat is told when someone joins a voice channel (joins in a row are one message), starts streaming, or when everyone has left.
 
 Stack: Python 3.13, aiogram 3, APScheduler, SQLAlchemy + SQLite (Alembic migrations), Docker.
 
@@ -71,7 +72,7 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 `/weather` `/currency` `/crypto [SYMBOL]` `/alerts` `/power` `/outages` `/sensors` `/cam [id]` `/camv [id]` `/help`
 Plain words work like commands when a message has nothing else: `баланс`, `рейтинг`, `топ чату`, `топ дня`, `багаті`, `статистика`/`стата`, `рулетка`, `21`, `слот`, `банк` (see `bot/middlewares/words.py`).
 
-Group only: `/stats` (yours, or someone else's when sent as a reply), `/top [день|тиждень|місяць|все]`, `/chatstats`, `/balance`, `/pay`, `/rich`, `/rep`, `/shop`, `/slot N`, `/duel @user N`, `/lottery [N]`, `/roulette`, `/bet 17 5`, `/blackjack`, `/bank`, `/loan 30`, `/repay [20]`, `/borrow @user 30`, `/deposit 30`, `/withdraw [30]`, `/random [15m|2h|1d] [x3] prize`.
+Group only: `/stats` (yours, or someone else's when sent as a reply), `/top [день|тиждень|місяць|все]`, `/chatstats`, `/balance`, `/pay`, `/rich`, `/rep`, `/shop`, `/slot N`, `/duel @user N`, `/lottery [N]`, `/roulette`, `/bet 17 5`, `/blackjack`, `/crash`, `/bank`, `/loan 30`, `/repay [20]`, `/borrow @user 30`, `/deposit 30`, `/withdraw [30]`, `/random [15m|2h|1d] [x3] prize`.
 Admins only: `/system` `/digest` (preview) `/camcheck` `/chatid` `/give` (add or remove kalets), `/additem price [xqty] title`, `/delitem id`, `/purchases`.
 
 **Statistics and reactions need the bot to be a group admin.** In privacy mode a regular bot sees only commands and gets no reaction updates. Admin rights solve both, and no extra permissions are needed.

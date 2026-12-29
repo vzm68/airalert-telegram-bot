@@ -1,12 +1,13 @@
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import select
 
 from bot.db.models import AlertEvent, PowerEvent
 from bot.jobs import alerts as alerts_job
 from bot.jobs import pinger as pinger_job
-from bot.services.alerts import AlertStatus
-from bot.services.http import Http
+from bot.services.alerts import AlertsClient, AlertStatus
+from bot.services.http import Http, HttpError
 from bot.services.outages import OutageService
 from tests.conftest import FakeNotifier
 
@@ -27,7 +28,7 @@ async def test_alert_start_and_end(sessionmaker, app_config):
         config=app_config,
         sessionmaker=sessionmaker,
         notifier=notifier,
-        alerts=FakeAlerts([AlertStatus.ACTIVE, AlertStatus.ACTIVE, AlertStatus.PARTIAL, AlertStatus.NONE]),
+        alerts=FakeAlerts([AlertStatus.RED, AlertStatus.RED, AlertStatus.PARTIAL, AlertStatus.NONE]),
     )
     for _ in range(4):
         await alerts_job.check_alerts(app)
@@ -37,6 +38,61 @@ async def test_alert_start_and_end(sessionmaker, app_config):
     async with sessionmaker() as s:
         events = (await s.scalars(select(AlertEvent))).all()
     assert len(events) == 1 and events[0].ended_at is not None
+
+
+async def test_alert_levels(sessionmaker, app_config):
+    from bot.db.state import get_state, set_state
+    from bot.handlers.home import alerts_text
+
+    red, yellow, partial, none = AlertStatus.RED, AlertStatus.YELLOW, AlertStatus.PARTIAL, AlertStatus.NONE
+    notifier = FakeNotifier()
+    app = SimpleNamespace(config=app_config, sessionmaker=sessionmaker, notifier=notifier, alerts=None)
+
+    async def after(*statuses):
+        """Messages sent after these statuses."""
+        count = len(notifier.sent)
+        app.alerts = FakeAlerts(statuses)
+        for _ in statuses:
+            await alerts_job.check_alerts(app)
+        return notifier.sent[count:]
+
+    assert await after(none, partial) == []
+    [text] = await after(yellow, yellow)
+    assert "Повітряна тривога! Жовтий рівень" in text and "м. Київ" in text
+    assert "🟡 тривога, жовтий рівень" in await alerts_text(app)
+    [text] = await after(partial, yellow, red, red)
+    assert "підвищено до червоного" in text
+    assert "🔴 тривога, червоний рівень" in await alerts_text(app)
+    [text] = await after(yellow)
+    assert "знижено до жовтого" in text and "триває" in text
+    [text] = await after(none)
+    assert "Відбій" in text and "🟢 тихо" in await alerts_text(app)
+    async with sessionmaker() as s:
+        assert len((await s.scalars(select(AlertEvent))).all()) == 1  # one alert, whatever its levels were
+
+    # an alert that was active during the update has no level yet: it is only remembered
+    async with sessionmaker() as s:
+        await set_state(s, alerts_job.state_key(31), {"active": True, "event_id": 1})
+        await s.commit()
+    assert await after(yellow) == []
+    async with sessionmaker() as s:
+        assert (await get_state(s, alerts_job.state_key(31)))["level"] == "yellow"
+    assert len(await after(red)) == 1
+
+
+async def test_alert_codes():
+    class FakeHttp:
+        async def get_json(self, url, params):
+            assert "/v2/" in url
+            return self.code
+
+    client = AlertsClient(FakeHttp(), "t")
+    for code, status in (("R", "RED"), ("Y", "YELLOW"), ("P", "PARTIAL"), ("N", "NONE"), ("A", "RED")):
+        client.http.code = code
+        assert await client.status(31) == AlertStatus[status]
+    client.http.code = "?"
+    with pytest.raises(HttpError):
+        await client.status(31)
 
 
 async def test_pinger_needs_confirmations(sessionmaker, app_config, monkeypatch):

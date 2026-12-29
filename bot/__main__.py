@@ -22,6 +22,7 @@ from bot.handlers.bank import collect_debts, levy_tick, open_banks, remind_debto
 from bot.handlers.blackjack import blackjack_tick
 from bot.handlers.box import box_tick
 from bot.handlers.common import COMMANDS
+from bot.handlers.crash import crash_tick
 from bot.handlers.giveaway import finish_due_giveaways
 from bot.handlers.lottery import remind_lottery
 from bot.handlers.reactions import announce_missed_titles
@@ -115,6 +116,7 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
     sched.add_job(wheel_tick, "interval", seconds=30, args=[app], id="wheel_reveal")
     sched.add_job(roulette_tick, "interval", seconds=2, args=[app], id="roulette")
     sched.add_job(blackjack_tick, "interval", seconds=2, args=[app], id="blackjack")
+    sched.add_job(crash_tick, "interval", seconds=2, args=[app], id="crash")
     sched.add_job(box_tick, "interval", seconds=20, args=[app], id="box")
     sched.add_job(levy_tick, "interval", seconds=30, args=[app], id="levy")
     sched.add_job(collect_debts, "interval", seconds=15, args=[app], id="debts")
@@ -155,6 +157,7 @@ async def main() -> None:
         notifier=Notifier(bot, settings.chats, settings.admins),
     )
     bot.session.middleware(app.cleaner.on_request)
+    bot.session.middleware(app.latest.on_request)
     if not app.alerts.enabled:
         log.warning("ALERTS_TOKEN is empty: air-raid alerts are disabled")
 
@@ -164,12 +167,13 @@ async def main() -> None:
             log.warning("DISCORD_TOKEN is set but there is no chat for Discord notifications")
         else:
 
-            async def to_chat(text: str, chat_id: int = chat_id) -> None:
-                await app.notifier.send_to(chat_id, text)
+            async def to_chat(text: str, old_id: int | None = None, chat_id: int = chat_id) -> int | None:
+                return await app.latest.send_instead(bot, chat_id, text, old_id)
 
             app.discord = DiscordBridge(settings.discord_token, config.discord, to_chat)
 
     dp = Dispatcher(app=app)
+    dp.message.outer_middleware(app.latest.on_message)
     dp.message.outer_middleware(StatsMiddleware())
     dp.message.outer_middleware(WordsMiddleware())
     dp.message.outer_middleware(app.cleaner.on_message)

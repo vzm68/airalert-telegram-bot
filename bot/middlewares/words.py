@@ -18,8 +18,10 @@ COMMAND_WORDS = {
     "статистика": "stats", "стата": "stats",
     "рулетка": "roulette",
     "21": "blackjack", "блекджек": "blackjack", "блэкджек": "blackjack",
+    "краш": "crash",
     "слот": "slot",
     "банк": "bank",
+    "озвуч": "say", "озвучити": "say", "озвучь": "say",
     "хто дня": "day", "кто дня": "day",
 }  # fmt: skip
 
