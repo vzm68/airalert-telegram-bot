@@ -143,6 +143,8 @@ remove_price = 2   # for the holder to drop it
 max_per_user = 5   # new titles one member may start per day
 candidate_days = 7 # only members who wrote in the last N days can be picked
 max_length = 40
+summary = true     # who got which titles, posted in the evening
+summary_time = "23:55"
 
 [daily_bonus]      # for the first message of the day; max = 0 turns it off
 min = 1            # random base bonus min..max

@@ -13,7 +13,7 @@ from bot.services import wheel
 COMMAND_WORDS = {
     "баланс": "balance",
     "рейтинг": "rep",
-    "топ чату": "top", "топ чата": "top", "топ дня": "top день",  # just «топ» is praise
+    "топ чату": "top", "топ чата": "top", "топ дня": "top день", "топ слів": "top слова",  # just «топ» is praise
     "багаті": "rich", "багатії": "rich", "богатые": "rich",
     "статистика": "stats", "стата": "stats",
     "рулетка": "roulette",

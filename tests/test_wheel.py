@@ -153,3 +153,21 @@ async def test_addword(env, sessionmaker, word):  # noqa: F811
     await say(BOHDAN, "/addword пиріг")  # not an admin
     async with sessionmaker() as s:
         assert [w.word for w in await s.scalars(select(CustomWord))] == [word.lower()]
+
+
+async def test_guessed_words_are_counted(env, sessionmaker):  # noqa: F811
+    bot, say, _ = env
+    await say(ANNA, "/top слова")
+    assert "ще ніхто" in bot.texts()[-1]
+    await say(ANNA, "привіт")
+    await say(BOHDAN, "привіт")
+    async with sessionmaker() as s:
+        rows = [(BOHDAN.id, CHAT.id)] * 2 + [(ANNA.id, CHAT.id), (None, CHAT.id), (ANNA.id, -5), (ANNA.id, -5)]
+        for i, (winner, chat) in enumerate(rows):
+            s.add(WheelGame(chat_id=chat, word="береза", category="x", revealed=[0], winner_id=winner, finished=True,
+                            next_reveal_at=at(9), finished_at=at(10, i)))  # fmt: skip
+        await s.commit()
+    await say(ANNA, "топ слів")
+    assert "🥇 Богдан — 2 слова\n🥈 Аня — 1 слово 👈" in bot.texts()[-1]
+    await say(ANNA, "/stats")
+    assert "Вгадано слів: <b>1</b> (#2)" in bot.texts()[-1]

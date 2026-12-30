@@ -36,6 +36,7 @@ async def test_app_wiring(sessionmaker, app_config):
         "lottery_remind_2",
         "lottery_remind_3",
         "giveaways",
+        "titles_summary",
         "reminders",
         *(f"wheel_{i}" for i in range(14)),
         "wheel_reveal",

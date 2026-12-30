@@ -50,7 +50,8 @@ SECTIONS: dict[str, tuple[str, list[tuple[str, str]]]] = {
     "stats": (
         "📊 <b>Статистика</b>",
         [("me", "👤 Я"), ("chat", "📈 Чат"), ("top_today", "🏆 День"), ("top_week", "🏆 Тиждень"),
-         ("top_month", "🏆 Місяць"), ("top_all", "🏆 Весь час"), ("rich", "💰 Багатії"), ("rep", "⭐️ Репутація"),
+         ("top_month", "🏆 Місяць"), ("top_all", "🏆 Весь час"), ("words", "🎡 Слова"),
+         ("rich", "💰 Багатії"), ("rep", "⭐️ Репутація"),
          ("titles", "🏷 Титули"), ("day", "🎖 Титули дня")],
     ),
     "games": (
@@ -93,6 +94,7 @@ PAGES: dict[str, Page] = {
     "top_week": lambda app, chat, user: community.top_text(app, chat, user.id, "week"),
     "top_month": lambda app, chat, user: community.top_text(app, chat, user.id, "month"),
     "top_all": lambda app, chat, user: community.top_text(app, chat, user.id, "all"),
+    "words": lambda app, chat, user: community.words_text(app, chat, user.id),
     "help": _help,
 }
 

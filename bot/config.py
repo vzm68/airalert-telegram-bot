@@ -289,6 +289,8 @@ class DailyTitlesConfig(BaseModel):
     max_per_user: int = Field(default=5, ge=1)  # new titles one member may start per day
     candidate_days: int = Field(default=7, ge=1)  # only members who wrote in the last N days can be picked
     max_length: int = Field(default=40, ge=3)
+    summary: bool = True  # who got which titles, in the evening
+    summary_time: dtime = dtime(23, 55)  # before midnight: then a new day begins
 
 
 class DailyBonusConfig(BaseModel):

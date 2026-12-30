@@ -15,7 +15,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.context import AppContext
 from bot.db.models import User
 from bot.filters import IsAdmin
-from bot.services import bank, community, daily_bonus, daily_titles, lending
+from bot.services import bank, community, daily_bonus, daily_titles, lending, wheel
 from bot.services.community import EconomyError, currency_name, money, plural
 from bot.services.titles import is_restricted, loan_limit, title_for
 from bot.utils import tg_name
@@ -29,6 +29,7 @@ PERIODS = {
     "тиждень": "week", "week": "week", "7": "week", "w": "week",
     "місяць": "month", "month": "month", "30": "month", "m": "month",
     "все": "all", "всі": "all", "all": "all",
+    "слова": "words", "слів": "words", "words": "words", "поле": "words",
 }  # fmt: skip
 PERIOD_TITLE = {"today": "за сьогодні", "week": "за 7 днів", "month": "за 30 днів", "all": "за весь час"}
 
@@ -62,6 +63,18 @@ def name(user: User) -> str:
 
 def today(app: AppContext) -> date:
     return datetime.now(app.config.tz).date()
+
+
+def close_button(message: Message) -> InlineKeyboardMarkup:
+    """Under an answer to `message`: whoever asked can remove both."""
+    closing = HideCb(user_id=message.from_user.id, command_id=message.message_id)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="✖️ Закрити", callback_data=closing.pack())]]
+    )
+
+
+def words_count(n: int) -> str:
+    return f"{n} {plural(n, ('слово', 'слова', 'слів'))}"
 
 
 def msgs(n: int) -> str:
@@ -106,11 +119,13 @@ async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
         savings = await bank.savings_of(session, chat_id, user_id)
         personal = await lending.by_person(session, chat_id, user_id)
         bonus = await daily_bonus.describe(session, st.member, today(app)) if st else ""
+        guessers = [(u.id, n) for u, n in await wheel.top_guessers(session, chat_id)]
     if st is None:
         return "🤷 Про цього учасника ще немає статистики"
     eco = app.config.economy
     rank = f"#{st.rank_total} з {st.members_total}" if st.rank_total else "—"
     rank_today = f"#{st.rank_today}" if st.rank_today else "ще не писав(ла)"
+    guessed = next((f"<b>{n}</b> (#{i})" for i, (uid, n) in enumerate(guessers, 1) if uid == user_id), "<b>0</b>")
     since = st.member.joined_at.strftime("%d.%m.%Y")
     return (
         f"📊 <b>{name(st.user)}</b>\n\n"
@@ -119,6 +134,7 @@ async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
         f"  за 7 днів: <b>{st.messages.week}</b>\n"
         f"  за 30 днів: <b>{st.messages.month}</b>\n"
         f"  за весь час: <b>{st.messages.total}</b> ({rank})\n\n"
+        f"🎡 Вгадано слів: {guessed}\n"
         f"💰 Баланс: <b>{money(st.member.balance, eco)}</b>\n"
         + (f"🏦 Борг банку: <b>{bank.split_debt(loan, app.config.bank)}</b>\n" if loan else "")
         + "".join(f"{line}\n" for line in member_debts(*personal))
@@ -134,7 +150,7 @@ async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
 async def stats_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
     target = await resolve_target(message, command, app)
     user_id = target[0] if target else message.from_user.id
-    await message.reply(await stats_text(app, message.chat.id, user_id))
+    await message.reply(await stats_text(app, message.chat.id, user_id), reply_markup=close_button(message))
 
 
 async def chatstats_text(app: AppContext, chat_id: int) -> str:
@@ -158,7 +174,7 @@ async def chatstats_text(app: AppContext, chat_id: int) -> str:
 
 @router.message(Command("chatstats"), group_only)
 async def chatstats_cmd(message: Message, app: AppContext) -> None:
-    await message.answer(await chatstats_text(app, message.chat.id))
+    await message.answer(await chatstats_text(app, message.chat.id), reply_markup=close_button(message))
 
 
 async def top_text(app: AppContext, chat_id: int, user_id: int, period: str) -> str:
@@ -174,14 +190,31 @@ async def top_text(app: AppContext, chat_id: int, user_id: int, period: str) -> 
         place = MEDALS[i] if i < 3 else f"{i + 1}."
         me = " 👈" if user.id == user_id else ""
         lines.append(f"{place} {name(user)} — {n}{me}")
-    lines.append("\n<i>/top день · тиждень · місяць · все</i>")
+    lines.append("\n<i>/top день · тиждень · місяць · все · слова</i>")
+    return "\n".join(lines)
+
+
+async def words_text(app: AppContext, chat_id: int, user_id: int) -> str:
+    async with app.sessionmaker() as session:
+        rows = await wheel.top_guessers(session, chat_id)
+    if not rows:
+        return "🎡 У «Полі чудес» ще ніхто не вгадав жодного слова"
+    lines = ["🎡 <b>Поле чудес: хто скільки слів вгадав</b>\n"]
+    for i, (user, n) in enumerate(rows[:30]):
+        place = MEDALS[i] if i < 3 else f"{i + 1}."
+        me = " 👈" if user.id == user_id else ""
+        lines.append(f"{place} {name(user)} — {words_count(n)}{me}")
     return "\n".join(lines)
 
 
 @router.message(Command("top"), group_only)
 async def top_cmd(message: Message, command: CommandObject, app: AppContext) -> None:
     period = PERIODS.get((command.args or "все").split()[0].lower(), "all")
-    await message.answer(await top_text(app, message.chat.id, message.from_user.id, period))
+    if period == "words":
+        text = await words_text(app, message.chat.id, message.from_user.id)
+    else:
+        text = await top_text(app, message.chat.id, message.from_user.id, period)
+    await message.answer(text, reply_markup=close_button(message))
 
 
 # ------------------------------------------------------------------ economy
@@ -203,16 +236,13 @@ async def balance_cmd(message: Message, command: CommandObject, app: AppContext)
         bonus = await daily_bonus.describe(session, member, today(app))
         await session.commit()
     who = target[1] if target else "У тебе"
-    closing = HideCb(user_id=message.from_user.id, command_id=message.message_id)
     await message.reply(
         f"💰 {who}: <b>{money(member.balance, eco)}</b>"
         + (f"\n🏦 Борг банку: {bank.split_debt(loan, app.config.bank)}" if loan else "")
         + "".join(f"\n{line}" for line in member_debts(*personal))
         + (f"\n📥 На депозиті: {savings.total}" if savings and savings.total else "")
         + (f"\n{bonus}" if bonus else ""),
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="✖️ Закрити", callback_data=closing.pack())]]
-        ),
+        reply_markup=close_button(message),
     )
 
 
@@ -301,7 +331,7 @@ async def rich_text(app: AppContext, chat_id: int) -> str:
 
 @router.message(Command("rich"), group_only)
 async def rich_cmd(message: Message, app: AppContext) -> None:
-    await message.answer(await rich_text(app, message.chat.id))
+    await message.answer(await rich_text(app, message.chat.id), reply_markup=close_button(message))
 
 
 async def rep_text(app: AppContext, chat_id: int) -> str:
@@ -323,7 +353,7 @@ async def rep_text(app: AppContext, chat_id: int) -> str:
 
 @router.message(Command("rep"), group_only)
 async def rep_cmd(message: Message, app: AppContext) -> None:
-    await message.answer(await rep_text(app, message.chat.id))
+    await message.answer(await rep_text(app, message.chat.id), reply_markup=close_button(message))
 
 
 def title_label(reputation: int, app: AppContext) -> str:
@@ -351,4 +381,4 @@ async def titles_text(app: AppContext) -> str:
 
 @router.message(Command("titles"))
 async def titles_cmd(message: Message, app: AppContext) -> None:
-    await message.answer(await titles_text(app))
+    await message.answer(await titles_text(app), reply_markup=close_button(message))

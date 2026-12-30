@@ -124,3 +124,27 @@ async def test_titles_cost_kalets(env, sessionmaker):  # noqa: F811
     assert "Недостатньо" in bot.texts()[-1]
     await say(ANNA, "/day")
     assert "титулів ще немає" in bot.texts()[-1]  # nothing was given for free
+
+
+async def test_evening_summary(env, sessionmaker):  # noqa: F811
+    from datetime import datetime
+
+    from bot.db.models import DailyTitle
+    from bot.handlers.daily_titles import summarize_titles
+
+    bot, say, _ = env
+    await summarize_titles(bot._app)
+    assert not bot.calls  # no titles, no message
+    await say(ANNA, "привіт")
+    await say(BOHDAN, "привіт")
+    now = datetime.now(bot._app.config.tz).date()
+    async with sessionmaker() as s:
+        for i, (day, key, user, removed) in enumerate((
+            (now, "лох", ANNA, False), (now, "кіт", BOHDAN, False), (now, "<пес>", BOHDAN, False),
+            (now, "знятий", ANNA, True), (now - timedelta(days=1), "вчорашній", ANNA, False),
+        )):  # fmt: skip
+            s.add(DailyTitle(chat_id=GROUP.id, day=day, key=key, name=key, user_id=user.id, created_by=1,
+                             removed=removed, created_at=datetime(2026, 12, 30, 9, i)))  # fmt: skip
+        await s.commit()
+    await summarize_titles(bot._app)
+    assert bot.texts()[-1].endswith("• <b>Богдан</b>: кіт, &lt;пес&gt;\n• <b>Аня</b>: лох")

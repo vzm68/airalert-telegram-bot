@@ -13,7 +13,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import WheelConfig
-from bot.db.models import CustomWord, MessageAuthor, WheelAttempt, WheelGame
+from bot.db.models import CustomWord, MessageAuthor, User, WheelAttempt, WheelGame
 from bot.services.wheel_words import CATEGORIES, WORDS
 
 LETTERS_RE = re.compile(r"^[а-щьюяґєії]+$")
@@ -213,6 +213,19 @@ async def guess(session: AsyncSession, game: WheelGame, user_id: int, text: str,
         return GuessResult(Outcome.WRONG)
     left = limit - attempt.attempts
     return GuessResult(Outcome.LAST_WRONG if left <= 0 else Outcome.WRONG, attempts_left=left)
+
+
+async def top_guessers(session: AsyncSession, chat_id: int) -> list[tuple[User, int]]:
+    """Everybody who has guessed a word, with the number of words. Ties: whoever reached it earlier is higher."""
+    words = func.count(WheelGame.id)
+    rows = await session.execute(
+        select(User, words)
+        .join(WheelGame, WheelGame.winner_id == User.id)
+        .where(WheelGame.chat_id == chat_id)
+        .group_by(User.id)
+        .order_by(words.desc(), func.max(WheelGame.finished_at))
+    )
+    return [(u, n) for u, n in rows.all()]
 
 
 async def add_word(session: AsyncSession, word: str, category: str, added_by: int) -> CustomWord:

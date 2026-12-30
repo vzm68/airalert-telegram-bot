@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from bot.context import AppContext
 from bot.db.models import DailyTitle
 from bot.filters import AllowedCallback
+from bot.handlers.community import close_button
 from bot.handlers.games import alert_text
 from bot.services import bank, community, daily_titles
 from bot.services.community import EconomyError, money
@@ -144,7 +145,32 @@ async def day_cmd(message: Message, command: CommandObject, app: AppContext) -> 
     if command.args:
         await give_title(message, command.args, app)
         return
-    await message.answer(await day_text(app, message.chat.id))
+    await message.answer(await day_text(app, message.chat.id), reply_markup=close_button(message))
+
+
+async def summarize_titles(app: AppContext) -> None:
+    """In the evening: everybody with their titles of the day. Dropped ones are not named, nobody is notified."""
+    day = datetime.now(app.config.tz).date()
+    for chat_id in app.settings.chats:
+        if chat_id >= 0:
+            continue
+        async with app.sessionmaker() as session:
+            rows = await daily_titles.today_titles(session, chat_id, day)
+        holders: dict[int, tuple[str, list[str]]] = {}
+        for title, user in rows:
+            holders.setdefault(user.id, (user.display_name, []))[1].append(title.name)
+        if not holders:
+            continue
+        lines = [
+            f"• <b>{html.escape(who)}</b>: {html.escape(', '.join(names))}"
+            for who, names in sorted(holders.values(), key=lambda h: -len(h[1]))
+        ]
+        try:
+            await app.bot.send_message(
+                chat_id, "🎖 <b>Титули цього дня</b>\n\n" + "\n".join(lines), disable_notification=True
+            )
+        except TelegramAPIError as err:
+            log.warning("Failed to post the titles of the day in %s: %s", chat_id, err)
 
 
 @router.message(group_only, F.text.regexp(daily_titles.QUESTION_RE).as_("match"))

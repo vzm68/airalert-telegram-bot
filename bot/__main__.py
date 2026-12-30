@@ -23,6 +23,7 @@ from bot.handlers.blackjack import blackjack_tick
 from bot.handlers.box import box_tick
 from bot.handlers.common import COMMANDS
 from bot.handlers.crash import crash_tick
+from bot.handlers.daily_titles import summarize_titles
 from bot.handlers.giveaway import finish_due_giveaways
 from bot.handlers.lottery import remind_lottery
 from bot.handlers.reactions import announce_missed_titles
@@ -113,6 +114,9 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
     for i, t in enumerate(cfg.wheel.times):
         sched.add_job(start_rounds, "cron", hour=t.hour, minute=t.minute, args=[app], id=f"wheel_{i}",
                       misfire_grace_time=300)  # fmt: skip
+    if cfg.daily_titles.summary:
+        t = cfg.daily_titles.summary_time
+        sched.add_job(summarize_titles, "cron", hour=t.hour, minute=t.minute, args=[app], id="titles_summary")
     sched.add_job(wheel_tick, "interval", seconds=30, args=[app], id="wheel_reveal")
     sched.add_job(roulette_tick, "interval", seconds=2, args=[app], id="roulette")
     sched.add_job(blackjack_tick, "interval", seconds=2, args=[app], id="blackjack")
