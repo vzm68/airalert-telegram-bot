@@ -75,7 +75,7 @@ async def env(sessionmaker, app_config, monkeypatch):
         http=Http(), notifier=Notifier(bot, settings.chats, settings.admins),
     )  # fmt: skip
     bot._app = app
-    dp = Dispatcher(app=app)
+    dp = bot._dp = Dispatcher(app=app)
     dp.message.outer_middleware(app.latest.on_message)
     dp.message.outer_middleware(StatsMiddleware())
     dp.message.outer_middleware(WordsMiddleware())

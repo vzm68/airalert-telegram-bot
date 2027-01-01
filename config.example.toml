@@ -117,6 +117,12 @@ chips = [1, 5, 10, 25, 50]
 max_bet = 100        # before doubling
 max_players = 7
 
+[market]           # /exchange: will the price of a coin be higher or lower in an hour, a day, a week
+enabled = true
+symbols = ["BTC", "ETH", "SOL", "DOGE"]  # pairs with USDT on Binance, up to 6
+payout = 1.9       # the stake x this for a right guess
+bank_share = 0.5   # all open bets can't win more than this share of the bank's own money
+
 [games.crash]      # /crash: one shared rocket, take the money before it explodes
 enabled = true
 betting_seconds = 30
@@ -160,12 +166,12 @@ max_days = 60
 enabled = true
 times = [          # a new word
     "09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00",
-    "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00",
+    "16:00", "17:00", "18:00", "19:00", "20:00", "21:00", "22:00", "23:00",
 ]
 reveal_minutes = 10
 bump_messages = 20      # the board moves to the bottom after this many messages (0 = only with a new letter)
 reward_per_letter = 1   # per letter still hidden when guessed
-quiet_from = "23:00"    # no letters open at night (guessing still works)
+quiet_from = "00:00"    # no letters open at night (guessing still works)
 quiet_to = "09:00"
 min_length = 5
 max_length = 7

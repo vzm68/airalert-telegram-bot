@@ -5,11 +5,18 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from bot.services.http import Http, HttpError
 
-URL = "https://data-api.binance.vision/api/v3/ticker/24hr"
+API = "https://data-api.binance.vision/api/v3"
+URL = f"{API}/ticker/24hr"
 SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,10}$")
+
+
+def price_text(price: float) -> str:
+    text = f"{price:,.2f}" if price >= 1 else f"{price:.6f}".rstrip("0")
+    return text.replace(",", " ")
 
 
 @dataclass(slots=True)
@@ -20,8 +27,7 @@ class Ticker:
 
     def format(self) -> str:
         mark = "🟢" if self.change_pct >= 0 else "🔴"
-        price = f"{self.price:,.2f}" if self.price >= 1 else f"{self.price:.6f}".rstrip("0")
-        return f"<b>{self.symbol}</b> ${price.replace(',', ' ')}  {mark} {self.change_pct:+.2f}%"
+        return f"<b>{self.symbol}</b> ${price_text(self.price)}  {mark} {self.change_pct:+.2f}%"
 
 
 class CryptoClient:
@@ -52,6 +58,16 @@ class CryptoClient:
                 return None
             raise
         return found[0] if found else None
+
+    async def price(self, symbol: str) -> float:
+        """Right now, past the cache."""
+        return float((await self.http.get_json(f"{API}/ticker/price", params={"symbol": f"{symbol}USDT"}))["price"])
+
+    async def price_at(self, symbol: str, moment: datetime) -> float | None:
+        """Of the first trade at that moment or after it; None = there hasn't been any yet."""
+        params = {"symbol": f"{symbol}USDT", "startTime": int(moment.timestamp() * 1000), "limit": 1}
+        trades = await self.http.get_json(f"{API}/aggTrades", params=params)
+        return float(trades[0]["p"]) if trades else None
 
 
 def format_tickers(tickers: list[Ticker]) -> str:

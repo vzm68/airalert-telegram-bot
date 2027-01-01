@@ -48,7 +48,7 @@ GROUP_COMMANDS = (
     "stats", "me", "top", "chatstats", "balance", "bal", "pay", "rich", "rep", "give",
     "shop", "additem", "delitem", "purchases", "slot", "spin", "duel", "lottery", "ticket", "lotto",
     "random", "giveaway", "day", "bank", "loan", "borrow", "repay",
-    "deposit", "withdraw", "say",
+    "deposit", "withdraw", "say", "exchange", "birzha",
 )  # fmt: skip
 
 
@@ -119,13 +119,12 @@ async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
         savings = await bank.savings_of(session, chat_id, user_id)
         personal = await lending.by_person(session, chat_id, user_id)
         bonus = await daily_bonus.describe(session, st.member, today(app)) if st else ""
-        guessers = [(u.id, n) for u, n in await wheel.top_guessers(session, chat_id)]
+        words, place = await wheel.guessed(session, chat_id, user_id)
     if st is None:
         return "🤷 Про цього учасника ще немає статистики"
     eco = app.config.economy
     rank = f"#{st.rank_total} з {st.members_total}" if st.rank_total else "—"
     rank_today = f"#{st.rank_today}" if st.rank_today else "ще не писав(ла)"
-    guessed = next((f"<b>{n}</b> (#{i})" for i, (uid, n) in enumerate(guessers, 1) if uid == user_id), "<b>0</b>")
     since = st.member.joined_at.strftime("%d.%m.%Y")
     return (
         f"📊 <b>{name(st.user)}</b>\n\n"
@@ -134,7 +133,7 @@ async def stats_text(app: AppContext, chat_id: int, user_id: int) -> str:
         f"  за 7 днів: <b>{st.messages.week}</b>\n"
         f"  за 30 днів: <b>{st.messages.month}</b>\n"
         f"  за весь час: <b>{st.messages.total}</b> ({rank})\n\n"
-        f"🎡 Вгадано слів: {guessed}\n"
+        f"🎡 Вгадано слів: <b>{words}</b>" + (f" (#{place})" if place else "") + "\n"
         f"💰 Баланс: <b>{money(st.member.balance, eco)}</b>\n"
         + (f"🏦 Борг банку: <b>{bank.split_debt(loan, app.config.bank)}</b>\n" if loan else "")
         + "".join(f"{line}\n" for line in member_debts(*personal))

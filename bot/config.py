@@ -269,6 +269,16 @@ class CrashConfig(BaseModel):
     bank_share: float = Field(default=0.1, gt=0, le=1)
 
 
+class MarketConfig(BaseModel):
+    """«Біржа»: will the price of a coin be higher or lower."""
+
+    enabled: bool = True
+    symbols: list[str] = Field(default_factory=lambda: ["BTC", "ETH", "SOL", "DOGE"], min_length=1, max_length=6)
+    payout: float = Field(default=1.9, gt=1, le=2)  # the stake × this for a right guess; 1.9 = the bank's edge is 5%
+    # all open bets together can't win more than this share of the bank's own money (deposits don't count)
+    bank_share: float = Field(default=0.5, gt=0, le=1)
+
+
 class GamesConfig(BaseModel):
     slot: SlotConfig = Field(default_factory=SlotConfig)
     duel: DuelConfig = Field(default_factory=DuelConfig)
@@ -311,13 +321,13 @@ class WheelConfig(BaseModel):
     """«Поле чудес»."""
 
     enabled: bool = True
-    times: list[dtime] = Field(default_factory=lambda: [dtime(h) for h in range(9, 23)])  # new word
+    times: list[dtime] = Field(default_factory=lambda: [dtime(h) for h in range(9, 24)])  # new word
     reveal_minutes: int = Field(default=10, ge=1)  # a word of 7 letters fits into the hour
     # the board moves back to the bottom of the chat after this many messages; 0 = only with a new letter
     bump_messages: int = Field(default=20, ge=0)
     reward_per_letter: int = Field(default=1, ge=0)  # per letter still hidden when guessed
     # no letters are opened at night (guessing still works); quiet_from > quiet_to = across midnight
-    quiet_from: dtime = dtime(23, 0)
+    quiet_from: dtime = dtime(0, 0)
     quiet_to: dtime = dtime(9, 0)
     min_length: int = Field(default=5, ge=3)
     max_length: int = Field(default=7, ge=3)
@@ -386,6 +396,7 @@ class AppConfig(BaseModel):
     box: BoxConfig = Field(default_factory=BoxConfig)
     discord: DiscordConfig = Field(default_factory=DiscordConfig)
     say: SayConfig = Field(default_factory=SayConfig)
+    market: MarketConfig = Field(default_factory=MarketConfig)
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
     places: list[Place] = Field(default_factory=list)
     cameras: list[Camera] = Field(default_factory=list)

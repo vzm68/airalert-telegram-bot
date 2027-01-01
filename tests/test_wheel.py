@@ -34,8 +34,12 @@ def test_builtin_words():
 
 def test_next_reveal_skips_night():
     assert wheel.next_reveal(at(12), CFG) == at(12, 20)
-    assert wheel.next_reveal(at(22, 40), CFG) == at(9, day=22)  # 23:00 is quiet
-    assert wheel.next_reveal(at(22, 39), CFG) == at(22, 59)
+    assert wheel.next_reveal(at(23), CFG) == at(23, 20)  # the last word of the day gets its letters
+    assert wheel.next_reveal(at(23, 40), CFG) == at(9, day=22)  # 00:00 is quiet
+    assert wheel.next_reveal(at(23, 39), CFG) == at(23, 59)
+    late = WheelConfig(quiet_from=time(23))  # quiet hours across midnight
+    assert wheel.next_reveal(at(22, 50), late) == at(9, day=22)
+    assert wheel.in_quiet(time(23, 30), late) and not wheel.in_quiet(time(23, 30), CFG)
     assert wheel.in_quiet(time(3), CFG) and not wheel.in_quiet(time(9), CFG)
 
 
@@ -171,3 +175,24 @@ async def test_guessed_words_are_counted(env, sessionmaker):  # noqa: F811
     assert "🥇 Богдан — 2 слова\n🥈 Аня — 1 слово 👈" in bot.texts()[-1]
     await say(ANNA, "/stats")
     assert "Вгадано слів: <b>1</b> (#2)" in bot.texts()[-1]
+
+
+async def test_a_win_shows_how_many_words(env, sessionmaker):  # noqa: F811
+    bot, say, _ = env
+    await say(ANNA, "привіт")
+    for n in (1, 2):
+        async with sessionmaker() as s:
+            s.add(WheelGame(chat_id=CHAT.id, word="береза", category="x", revealed=[0], next_reveal_at=at(9)))
+            await s.commit()
+        await say(ANNA, "береза")
+        assert f"Вгадано слів: <b>{n}</b> (#1)" in bot.texts()[-1]
+
+
+async def test_all_local_words_play(sessionmaker):
+    from bot.services.wheel_words import WORDS
+
+    async with sessionmaker() as s:
+        pool = await wheel.word_pool(s, CFG)
+    local = {w for w, category in pool.items() if "локальне" in category}
+    assert local == {w.lower() for w in WORDS["local"].split()}
+    assert all(CFG.min_length <= len(w) <= CFG.max_length for w in pool.keys() - local)

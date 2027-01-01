@@ -201,6 +201,7 @@ async def guess_message(message: Message, app: AppContext) -> None:
             await community.touch_user(session, user)
             member = await community.change_balance(session, message.chat.id, user.id, result.reward, "wheel_win",
                                                     start_balance=eco.start_balance)  # fmt: skip
+            words, place = await wheel.guessed(session, message.chat.id, user.id)
         await session.commit()
 
     match result.outcome:
@@ -208,7 +209,8 @@ async def guess_message(message: Message, app: AppContext) -> None:
             await _close_board(app, game, f"🏆 Вгадав(ла) {html.escape(tg_name(user))}: +{money(result.reward, eco)}")
             await message.reply(
                 f"🎉 {mention(user.id, tg_name(user))} вгадує слово <b>{game.word.upper()}</b> "
-                f"і отримує <b>+{money(result.reward, eco)}</b>!\n💰 Баланс: {money(member.balance, eco)}"
+                f"і отримує <b>+{money(result.reward, eco)}</b>!\n"
+                f"🎡 Вгадано слів: <b>{words}</b> (#{place})\n\n💰 Баланс: {money(member.balance, eco)}"
             )
         case wheel.Outcome.WRONG:
             await _react(message, "👎")

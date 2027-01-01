@@ -8,6 +8,7 @@ from bot.handlers import (
     bank,
     blackjack,
     box,
+    channel,
     common,
     community,
     crash,
@@ -18,6 +19,7 @@ from bot.handlers import (
     info,
     lending,
     lottery,
+    market,
     menu,
     reactions,
     reminders,
@@ -46,6 +48,7 @@ def build_router() -> Router:
         roulette.router,
         blackjack.router,
         crash.router,
+        market.router,
         bank.router,
         lending.router,
         box.router,
@@ -58,4 +61,5 @@ def build_router() -> Router:
     )
     root.include_router(allowed)
     root.include_router(reactions.router)
+    root.include_router(channel.router)
     return root

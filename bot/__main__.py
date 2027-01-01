@@ -26,6 +26,7 @@ from bot.handlers.crash import crash_tick
 from bot.handlers.daily_titles import summarize_titles
 from bot.handlers.giveaway import finish_due_giveaways
 from bot.handlers.lottery import remind_lottery
+from bot.handlers.market import market_tick
 from bot.handlers.reactions import announce_missed_titles
 from bot.handlers.reminders import send_due_reminders
 from bot.handlers.roulette import roulette_tick
@@ -121,6 +122,7 @@ def setup_scheduler(app: AppContext) -> AsyncIOScheduler:
     sched.add_job(roulette_tick, "interval", seconds=2, args=[app], id="roulette")
     sched.add_job(blackjack_tick, "interval", seconds=2, args=[app], id="blackjack")
     sched.add_job(crash_tick, "interval", seconds=2, args=[app], id="crash")
+    sched.add_job(market_tick, "interval", seconds=20, args=[app], id="market")
     sched.add_job(box_tick, "interval", seconds=20, args=[app], id="box")
     sched.add_job(levy_tick, "interval", seconds=30, args=[app], id="levy")
     sched.add_job(collect_debts, "interval", seconds=15, args=[app], id="debts")

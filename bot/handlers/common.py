@@ -14,6 +14,7 @@ COMMANDS = [
     BotCommand(command="roulette", description="🎯 Рулетка для всього чату"),
     BotCommand(command="blackjack", description="🃏 Блекджек для всього чату"),
     BotCommand(command="crash", description="🚀 Краш: забери, доки не вибухнуло"),
+    BotCommand(command="exchange", description="📊 Біржа: курс вище чи нижче?"),
     BotCommand(command="lottery", description="🎟 Лотерея дня"),
     BotCommand(command="duel", description="⚔️ Дуель на кубиках: /duel @user 10"),
     BotCommand(command="bank", description="🏦 Банк чату: позики й депозити"),
@@ -38,13 +39,13 @@ HELP = (
     "/titles титули · /day титули дня (<code>/day сніговик</code>, 1 калет)\n\n"
     "🎮 <b>Ігри та калети</b>\n"
     "/slot слот · /roulette рулетка (на число: <code>/bet 17 5</code>) · /blackjack блекджек · "
-    "/crash краш · "
+    "/crash краш · /exchange біржа · "
     "/lottery лотерея · /pole поле чудес · /duel дуель · /random розіграш · /shop магазин · "
     "/balance баланс · /pay переказ · /borrow позичити в учасника (<code>/borrow @user 30</code>) · "
     "/bank банк (<code>/loan 30</code> позичити, <code>/repay 20</code> повернути частину, "
     "<code>/deposit 30</code> на депозит, <code>/withdraw</code> зняти)\n\n"
-    "💬 Без «/», просто словом: баланс, рейтинг, топ чату, топ дня, топ слів, багаті, стата, рулетка, 21, краш, слот, "
-    "банк, озвуч (у відповідь на голосове)\n\n"
+    "💬 Без «/», просто словом: баланс, рейтинг, топ чату, топ дня, топ слів, багаті, стата, рулетка, 21, краш, "
+    "біржа, слот, банк, озвуч (у відповідь на голосове)\n\n"
     "🔔 <b>Інше</b>\n"
     "/remind нагадування · /reminders мої нагадування · /discord хто в Discord · "
     "/say у відповідь на голосове: бот програє його в Discord (3 калети)"

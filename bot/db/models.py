@@ -9,7 +9,19 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint, false
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from bot.utils import visible_name
@@ -338,6 +350,27 @@ class CrashBet(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     amount: Mapped[int] = mapped_column(Integer)
     step: Mapped[int | None] = mapped_column(Integer, nullable=True)  # where the money was taken
+
+
+class MarketBet(Base):
+    """A bet on the price of a coin; the stake is held until `expires_at`."""
+
+    __tablename__ = "market_bets"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    symbol: Mapped[str] = mapped_column(String(10))
+    up: Mapped[bool] = mapped_column(Boolean)
+    term: Mapped[str] = mapped_column(String(4))  # key of market.TERMS
+    stake: Mapped[int] = mapped_column(Integer)
+    prize: Mapped[int] = mapped_column(Integer)  # for a right guess, with the stake
+    opened_price: Mapped[float] = mapped_column(Float)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    done: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    closed_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    won: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class BlackjackRound(Base):

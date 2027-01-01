@@ -20,14 +20,17 @@ LETTERS_RE = re.compile(r"^[а-щьюяґєії]+$")
 GUESS_RE = re.compile(r"^\s*([А-ЩЬЮЯҐЄІЇа-щьюяґєії]{3,32})\s*[!.?]*\s*$")
 
 
+LOCAL = "local"  # the group's own words: all of them play, whatever their length
+
+
 def normalize(text: str) -> str:
     return text.strip().strip("!.?").lower()
 
 
 def builtin_words() -> dict[str, str]:
-    """word -> category hint ("🌳 рослина"). The first category a word appears in wins."""
+    """word -> category hint ("🌳 рослина"). The first category a word appears in wins, but local ones go before all."""
     out: dict[str, str] = {}
-    for key, text in WORDS.items():
+    for key, text in sorted(WORDS.items(), key=lambda item: item[0] != LOCAL):
         emoji, name = CATEGORIES[key]
         for raw in text.split():
             word = raw.lower()
@@ -37,10 +40,11 @@ def builtin_words() -> dict[str, str]:
 
 
 _BUILTIN = builtin_words()
+_LOCAL = " ".join(CATEGORIES[LOCAL])
 
 
 async def word_pool(session: AsyncSession, cfg: WheelConfig) -> dict[str, str]:
-    pool = {w: c for w, c in _BUILTIN.items() if cfg.min_length <= len(w) <= cfg.max_length}
+    pool = {w: c for w, c in _BUILTIN.items() if c == _LOCAL or cfg.min_length <= len(w) <= cfg.max_length}
     for cw in await session.scalars(select(CustomWord)):
         pool[cw.word] = cw.category  # custom words are used whatever their length
     return pool
@@ -226,6 +230,14 @@ async def top_guessers(session: AsyncSession, chat_id: int) -> list[tuple[User, 
         .order_by(words.desc(), func.max(WheelGame.finished_at))
     )
     return [(u, n) for u, n in rows.all()]
+
+
+async def guessed(session: AsyncSession, chat_id: int, user_id: int) -> tuple[int, int | None]:
+    """(how many words the member has guessed, place in the rating or None)."""
+    for place, (user, n) in enumerate(await top_guessers(session, chat_id), 1):
+        if user.id == user_id:
+            return n, place
+    return 0, None
 
 
 async def add_word(session: AsyncSession, word: str, category: str, added_by: int) -> CustomWord:

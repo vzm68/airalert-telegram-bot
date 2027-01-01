@@ -38,11 +38,12 @@ async def test_app_wiring(sessionmaker, app_config):
         "giveaways",
         "titles_summary",
         "reminders",
-        *(f"wheel_{i}" for i in range(14)),
+        *(f"wheel_{i}" for i in range(15)),
         "wheel_reveal",
         "roulette",
         "blackjack",
         "crash",
+        "market",
         "bank",
         "bank_catchup",
         "levy",
@@ -54,7 +55,13 @@ async def test_app_wiring(sessionmaker, app_config):
         "missed_titles",
         "heartbeat",
     }
-    assert set(dp.resolve_used_update_types()) == {"message", "message_reaction", "callback_query"}
+    assert set(dp.resolve_used_update_types()) == {
+        "message",
+        "message_reaction",
+        "callback_query",
+        "my_chat_member",
+        "channel_post",
+    }
     build_router()._parent_router = None
     await bot.session.close()
 

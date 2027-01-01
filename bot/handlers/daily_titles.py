@@ -35,7 +35,7 @@ class DropTitleCb(CallbackData, prefix="droptitle"):
 
 
 def _drop_keyboard(title: DailyTitle, app: AppContext) -> InlineKeyboardMarkup:
-    text = f"🕊 Зняти з себе ({app.config.daily_titles.remove_price})"
+    text = f"🕊 Зняти з себе ({app.config.daily_titles.remove_price}💩)"
     button = InlineKeyboardButton(text=text, callback_data=DropTitleCb(title_id=title.id).pack())
     return InlineKeyboardMarkup(inline_keyboard=[[button]])
 

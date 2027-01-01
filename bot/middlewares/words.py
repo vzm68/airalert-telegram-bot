@@ -19,6 +19,7 @@ COMMAND_WORDS = {
     "рулетка": "roulette",
     "21": "blackjack", "блекджек": "blackjack", "блэкджек": "blackjack",
     "краш": "crash",
+    "біржа": "exchange", "биржа": "exchange",
     "слот": "slot",
     "банк": "bank",
     "озвуч": "say", "озвучити": "say", "озвучь": "say",
